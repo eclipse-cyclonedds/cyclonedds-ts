@@ -48,7 +48,7 @@
     "package:platform": "node scripts/package-platform.mjs",
     "test:package": "node scripts/test-package.mjs",
     "prepack": "npm run build",
-    "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated",
+    "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated && node src/idlts/cli.mjs test/interop/Legacy.idl -o build/xcdr-generated",
     "benchmark": "npm run build && npm run generate:example && node benchmarks/run.mjs",
     "build:native": "node scripts/build-native.mjs",
     "release:version": "node scripts/release-version.mjs",

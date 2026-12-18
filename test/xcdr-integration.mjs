@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DomainParticipant } from '../dist/index.js';
-import { Advanced_KeyTreeType, Advanced_TreeType, Advanced_DerivedType, Advanced_Wide, Advanced_Options, Mapping_UpdateType, Mapping_PacketType, Mapping_Mode, Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
+import { LegacyReadingType } from '../build/xcdr-generated/Legacy.mjs';
+import { Complete_TextType, Complete_RecordType, Complete_ParametersType, Advanced_KeyTreeType, Advanced_TreeType, Advanced_DerivedType, Advanced_Wide, Advanced_Options, Mapping_UpdateType, Mapping_PacketType, Mapping_Mode, Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
 const point = { tag: 7, serial: 0x0102030405060708n, amount: 1.25 };
 const plain = { ...point, numbers: [-1n, (1n << 63n) - 1n] };
 const app = { id: 42, text: 'TypeScript to C', point, labels: ['hi', 'ä'],
@@ -16,8 +17,17 @@ const reply = { ...packet, selection: { discriminator: Mapping_Mode.Paused, valu
 const reading = { label: 'north', site: 'Hamburg', sensor: 3, temperature: 19.5 };
 const derived = { id: 33, flags: Advanced_Options.Enabled | Advanced_Options.Fast, history: [512, 1], wide: Advanced_Wide.High, grid: [[1, 2, 3], [4, 5, 6]] };
 const tree = id => ({ id: 1, children: [{ id, children: [] }] });
+const text = { letter: 0x3a9, title: 'A🌍', body: '東京', count: 42 };
+const legacy = { sensor: 3, site: '東京', count: 42 };
+const record = { tag: 7, serial: -123n, note: 'Ω' };
 const cases = [
+  ['record1', Complete_RecordType, record, { ...record, serial: -122n }, 'xcdr1'],
+  ['parameters1', Complete_ParametersType, record, { ...record, serial: -122n }, 'xcdr1'],
+  ['update1', Mapping_UpdateType, { change: { discriminator: -1, value: Mapping_Mode.Active }, enabled: false },
+    { change: { discriminator: 7, value: 15 }, enabled: true }, 'xcdr1'],
   ...[1, 2].flatMap(n => [
+    ['legacy' + n, LegacyReadingType, legacy, { ...legacy, count: 43 }, 'xcdr' + n],
+    ['text' + n, Complete_TextType, text, { ...text, count: 43 }, 'xcdr' + n],
     ['tree' + n, Advanced_TreeType, tree(2), tree(3), 'xcdr' + n],
     ['derived' + n, Advanced_DerivedType, derived, { ...derived, flags: 1 }, 'xcdr' + n]
   ]),
@@ -58,7 +68,7 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
       const out = participant.createTopic(`DDSTS_Xcdr_Out_${suffix}`, wireType);
       const back = participant.createTopic(`DDSTS_Xcdr_Back_${suffix}`, support);
       const writer = out.createWriter({ reliability: 'reliable', dataRepresentation: representation });
-      const evolved = ['appendable', 'mutable', 'nested'].includes(mode);
+      const evolved = ['appendable', 'mutable', 'nested', 'parameters1'].includes(mode);
       const reader = back.createReader({ reliability: 'reliable', dataRepresentation: representation,
         typeConsistency: { kind: evolved ? 'allow-coercion' : 'disallow-coercion', forceTypeValidation: true } });
       const strict = evolved && back.createReader({ dataRepresentation: representation,
@@ -75,7 +85,7 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
         assert.equal(strict.incompatibleQosStatus().lastPolicy, 'typeConsistency');
       }
       assert.deepEqual(result, expected, stderr || 'No C peer reply');
-      if (mode === 'keyed') {
+      if (mode === 'keyed' || mode.startsWith('legacy')) {
         assert.equal(reader.lookupInstance(value), sample.info.instanceHandle);
         assert.equal(reader.lookupInstance({ ...value, sensor: 4 }), undefined);
         writer.dispose({ sensor: value.sensor, site: value.site });

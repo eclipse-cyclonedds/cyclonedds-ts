@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
 import { HelloWorld_MsgType } from '../../examples/helloworld/generated/HelloWorld.mjs';
-import { Advanced_DerivedType, Advanced_TreeType, Xcdr_PlainType, Xcdr_AppType, Devices_StatusType, Mapping_PacketType, Mapping_UpdateType }
+import { Complete_TextType, Complete_ParametersType, Advanced_DerivedType, Advanced_TreeType, Xcdr_PlainType, Xcdr_AppType, Devices_StatusType, Mapping_PacketType, Mapping_UpdateType }
   from '../../build/xcdr-generated/Xcdr.mjs';
 
 const { values } = parseArgs({ options: {
@@ -34,6 +34,8 @@ const mode = () => pick([0, 4, 5]);
 const tree = (depth = 0) => ({ id: int(), children: depth < 3 ? list(4, () => tree(depth + 1)) : [] });
 const flags = () => pick([0, 1, 512, 513]);
 const cases = [
+  [Complete_TextType, () => ({ letter: pick([0, 0x3a9, 0x6771, 0xffff]), title: string(12), body: string(128), count: int() })],
+  [Complete_ParametersType, () => ({ tag: random() & 255, serial: signed(), ...(flag() && { note: string(16) }) })],
   [Advanced_TreeType, tree],
   [Advanced_DerivedType, () => ({ id: int(), flags: flags(), history: list(4, flags),
     wide: pick([0n, 1n, 1n << 63n, (1n << 63n) | 1n]), grid: [[int(), int(), int()], [int(), int(), int()]] })],
@@ -70,7 +72,10 @@ for (let i = 0; i < iterations; i++) {
       assert.deepEqual(decoded, value);
       assert.deepEqual(type.serialize(decoded, options), bytes);
       const cut = random() % bytes.length;
-      assert.throws(() => type.deserialize(view.subarray(0, cut)),
+      // An XCDR1 appendable prefix ending at a field boundary can be a valid older sample.
+      if (representation === 'xcdr1' && type.extensibility === 'appendable') {
+        assert.throws(() => type.deserialize(view.subarray(0, 5)), /Truncated/);
+      } else assert.throws(() => type.deserialize(view.subarray(0, cut)),
         /Invalid CDR encapsulation|Truncated or out-of-bounds CDR sample|CDR length exceeds enclosing boundary/);
       if (type === HelloWorld_MsgType) {
         assert.deepEqual(type.serialize({ ...value, payload: Buffer.from(value.payload) }, options), bytes);

@@ -7,6 +7,7 @@ for (const [support, dataRepresentation, value, key, other] of [
   ...['xcdr1', 'xcdr2'].map(rep => [Devices_ReadingType, rep,
     { label: 'north', sensor: 3, site: 'Hamburg', temperature: 19.5 },
     { sensor: 3, site: 'Hamburg' }, { sensor: 3, site: 'Berlin' }]),
+  [Devices_StatusType, 'xcdr1', { serial: 2n ** 63n, online: true }, { serial: 2n ** 63n }, { serial: 1n }],
   [Devices_StatusType, 'xcdr2', { serial: 2n ** 63n, online: true }, { serial: 2n ** 63n }, { serial: 1n }]
 ]) {
   test(`keyed lifecycle: ${support.typeName} ${dataRepresentation}`, () => {
@@ -97,5 +98,37 @@ test('a keyed union uses only its discriminator for instance identity', () => {
     writer.write({ discriminator: 1, value: 'go' });
     assert.equal(reader.takeWithInfo()[0].info.instanceHandle, handle);
     writer.unregisterInstance(handle);
+  } finally { participant.close(); }
+});
+
+test('dotted pragma keys ignore changes to sibling fields', async () => {
+  const { LegacyReportType } = await import('../build/xcdr-generated/Legacy.mjs');
+  const participant = new DomainParticipant();
+  try {
+    const topic = participant.createTopic('LegacyReport_' + process.pid, LegacyReportType);
+    const writer = topic.createWriter(), reader = topic.createReader();
+    const site = { id: 5, label: 'west' };
+    writer.write({ site, count: 10 });
+    const handle = reader.takeWithInfo()[0].info.instanceHandle;
+    assert.equal(writer.lookupInstance({ site: { ...site, label: 'north' } }), handle);
+    assert.equal(writer.lookupInstance({ site: { ...site, id: 6 } }), undefined);
+    writer.dispose({ site });
+    assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+  } finally { participant.close(); }
+});
+
+test('native keyed descriptors keep external members inline on the wire', async () => {
+  const { ExternalReadingType } = await import('../build/xcdr-generated/Xcdr.mjs');
+  const participant = new DomainParticipant();
+  try {
+    for (const dataRepresentation of ExternalReadingType.representations) {
+      const topic = participant.createTopic('External_' + dataRepresentation + '_' + process.pid, ExternalReadingType);
+      const writer = topic.createWriter({ dataRepresentation }), reader = topic.createReader({ dataRepresentation });
+      const sample = { id: 42, count: 7, title: '🌍' };
+      writer.write(sample);
+      assert.deepEqual(reader.takeOne(), sample);
+      writer.dispose({ id: 42 });
+      assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+    }
   } finally { participant.close(); }
 });

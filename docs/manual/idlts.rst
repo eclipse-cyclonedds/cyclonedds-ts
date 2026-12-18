@@ -34,6 +34,12 @@ includes, constants, typedefs and union labels.
      - ``bigint``, for example ``123n``
    * - String, boolean
      - ``string``, ``boolean``
+   * - ``wchar``
+     - Numeric UTF-16 code unit outside the surrogate range
+   * - ``wstring`` or ``wstring<N>``
+     - JavaScript string, bounded in UTF-16 code units
+   * - ``@external`` member
+     - The underlying value, with no pointer or wrapper
    * - Sequence or fixed array
      - Array with the declared bounds or dimensions
    * - Bitmask
@@ -52,11 +58,85 @@ For octet sequences and fixed octet arrays, generated TypeScript accepts a
 Typed byte inputs use a bulk copy. Recompile existing IDL to update the
 generated TypeScript declarations. Decoding returns independent number arrays.
 
-The generated type support exposes the available wire representations.
-Final types can use XCDR1 or XCDR2 subject to IDL constraints. Graphs with
-appendable or mutable types require XCDR2. Use stable member IDs on mutable
-types. Append fields at the end of appendable types. Unknown mutable fields
-marked ``@must_understand`` cause decoding to fail.
+Wide text and external storage
+------------------------------
+
+.. index:: wchar, wstring, external members
+
+.. code-block:: idl
+
+   @final struct Display {
+     wchar symbol;
+     wstring<8> title;
+     @external long count;
+   };
+
+.. code-block:: typescript
+
+   const value = { symbol: 0x03a9, title: 'A🌍', count: 42 };
+   const bytes = DisplayType.serialize(value);
+   console.log(DisplayType.deserialize(bytes).title);
+
+The title uses three UTF-16 code units. A supplementary character such as
+the globe occupies two units, so it fits in ``wstring<2>`` and cannot be a
+single ``wchar``. A wide string carries its byte length followed by UTF-16
+in the selected byte order without a terminator. Embedded NUL and malformed
+surrogate pairs are rejected. Ordinary ``string`` bounds count UTF-8 bytes.
+The Cyclone 11.1 frontend does not preserve ``wchar`` union case labels
+reliably, so the generator rejects that discriminator.
+
+``@external`` affects storage in native mappings. Struct members and union
+branches have the same wire encoding as their underlying values. Only
+``@optional`` allows a struct property to be omitted.
+
+Legacy keys
+-----------
+
+.. index:: pragma keylist
+
+.. code-block:: idl
+
+   struct Location { long id; string label; };
+   struct Report { Location site; long count; };
+   #pragma keylist Report site.id
+
+The frontend resolves the key path before generation. For this example,
+pass ``{ site: { id: 5, label: 'west' } }`` to ``registerInstance()``.
+Changing ``label`` preserves the instance. An empty list selects a keyless
+topic. Declare key fields separately because a shared declaration can mark
+all its declarators as keys. Keep legacy pragmas and ``@key`` in separate
+translation units. Use ``npx idlts -f keylist Legacy.idl`` when pragma
+processing must be enabled alongside other annotations.
+
+Cyclone 11.1's dynamic descriptor builder excludes wide key fields. The
+binding supplies key offsets for generated flat final structs with scalar
+or string fields and XTypes metadata. For more complex keyed topics use a
+numeric or narrow string key and keep wide text in the payload.
+
+Choose an encoding
+------------------
+
+The generated type support exposes ``representations`` and
+``defaultRepresentation``. Final-only graphs default to XCDR1, and
+appendable and mutable graphs default to XCDR2 when available. Explicit
+IDL restrictions apply across the graph. Regenerate older mappings to
+enable the new XCDR1 choices.
+
+.. code-block:: typescript
+
+   const writer = topic.createWriter({ dataRepresentation: 'xcdr1' });
+   const frame = DisplayType.serialize(value, { representation: 'xcdr1' });
+
+XCDR1 appendable samples use plain CDR. The sample or optional parameter
+supplies the end boundary. Nested appendable members without an independent
+boundary, including collection elements, require XCDR2. XCDR2 prefixes the
+aggregate with a length header. Place new fields at the end of
+appendable types.
+
+Mutable types use XCDR1 parameter lists or XCDR2 member headers. Use stable
+member IDs. The XCDR1 decoder accepts short and extended headers and the
+encoder emits extended headers. Unknown members marked ``@must_understand``
+cause decoding to fail.
 
 When type library support is enabled, generated mappings include XTypes
 TypeInformation and TypeMapping for discovery. The ``-t`` flag suppresses
@@ -92,7 +172,9 @@ The key identifies the root instance. The native dynamic type API resolves
 references when constructing keyed descriptors. Recursive type discovery
 requires recursive XTypes support in the core. The codec permits up to
 64 nested recursive references on a path. Cyclic JavaScript objects exceed
-this limit. Direct recursion without an intervening sequence is rejected.
+this limit. Recursive paths must cross a sequence or an optional struct member.
+For a linked list, use ``@external @optional Node next`` and omit ``next``
+on the last node.
 
 Derived structs expose inherited fields on the same object as the declared
 fields. A derived writer accepts the base key in ``registerInstance()``.

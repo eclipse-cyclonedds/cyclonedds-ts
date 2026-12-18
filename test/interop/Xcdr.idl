@@ -97,3 +97,31 @@ module Advanced {
   struct Tree;
   @final struct Tree { long id; sequence<Tree, 4> children; };
 };
+
+module Complete {
+  @final struct Text {
+    wchar letter;
+    wstring<12> title;
+    wstring body;
+    @external long count;
+  };
+  @appendable struct Record {
+    octet tag;
+    long long serial;
+    @optional wstring<16> note;
+  };
+  @mutable struct Parameters {
+    @id(9) octet tag;
+    @id(70000) long long serial;
+    @id(4) @optional wstring<16> note;
+#ifdef C_PEER_EVOLVED
+    @id(22) short future;
+#endif
+  };
+};
+
+@final struct ExternalReading {
+  @key long id;
+  @external long count;
+  @external wstring<12> title;
+};

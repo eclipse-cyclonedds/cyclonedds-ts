@@ -33,7 +33,7 @@ static bool valid(const struct ts_data *d) {
   if (d->size < 4 || d->bytes[0] != 0 || d->bytes[2] != 0 || d->bytes[3] > 3) return false;
   const struct ts_type *t = (const struct ts_type *)d->base.type;
   const uint8_t format = d->bytes[1] & 0xfeu;
-  if (format == 0) return t->extensibility == 0 && (t->base.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  if (format == (t->extensibility == 2 ? 2 : 0)) return (t->base.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR1);
   const uint8_t expected = t->extensibility == 2 ? 10 : t->extensibility == 1 ? 8 : 6;
   return format == expected && (t->base.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR2);
 }
@@ -231,8 +231,7 @@ static const struct ddsi_sertype_ops type_ops = {
   .realloc_samples = realloc_samples, .free_samples = free_samples, .equal = equal_type, .hash = hash_type
 };
 struct ddsi_sertype *ddsts_type_new(const char *name, const char *fingerprint, uint32_t representations, uint32_t extensibility, const struct ddsts_metadata *meta) {
-  if (strlen(fingerprint) != 64 || representations == 0 || (representations & ~(DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) || extensibility > 2 ||
-      (extensibility != 0 && (representations & DDS_DATA_REPRESENTATION_FLAG_XCDR1))) return NULL;
+  if (strlen(fingerprint) != 64 || representations == 0 || (representations & ~(DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) || extensibility > 2) return NULL;
   if (meta->info.sz > MAX_CDR || meta->map.sz > MAX_CDR) return NULL;
   struct ts_type *t = calloc(1, sizeof(*t) + meta->info.sz + meta->map.sz);
   if (!t) return NULL;
