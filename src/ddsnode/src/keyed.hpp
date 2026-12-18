@@ -114,7 +114,7 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
   }
   return dds_dynamic_type_ref(&type.value);
 }
-inline dds_entity_t topic(dds_entity_t participant, const std::string &name, const std::string &typeName, Napi::Object schema, const ddsts_metadata &meta) {
+inline dds_entity_t topic(dds_entity_t participant, const std::string &name, const std::string &typeName, Napi::Object schema, const ddsts_metadata &meta, const dds_qos_t *qos) {
   DynamicType type(build(participant, schema, typeName, 0));
   dds_typeinfo_t *info = nullptr;
   check(dds_dynamic_type_register(&type.value, &info));
@@ -131,10 +131,10 @@ inline dds_entity_t topic(dds_entity_t participant, const std::string &name, con
     topicDescriptor.type_information = meta.info;
     topicDescriptor.type_mapping = meta.map;
   }
-  return dds_create_topic(participant, &topicDescriptor, name.c_str(), nullptr, nullptr);
+  return dds_create_topic(participant, &topicDescriptor, name.c_str(), qos, nullptr);
 }
 #else
-inline dds_entity_t topic(dds_entity_t, const std::string &, const std::string &, Napi::Object, const ddsts_metadata &) {
+inline dds_entity_t topic(dds_entity_t, const std::string &, const std::string &, Napi::Object, const ddsts_metadata &, const dds_qos_t *) {
   throw std::runtime_error("Keyed topics require Cyclone DDS with type library support");
 }
 #endif

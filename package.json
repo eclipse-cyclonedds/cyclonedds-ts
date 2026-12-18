@@ -30,7 +30,7 @@
     "test:fuzz": "npm run qa:prepare && node test/qa/serialization.mjs",
     "test:leaks": "npm run qa:prepare && sh test/qa/leaks.sh",
     "test:python": "npm run qa:prepare && node --test test/qa/interop.mjs",
-    "test:integration": "npm run qa:prepare && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs",
+    "test:integration": "npm run qa:prepare && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs test/discovery-integration.mjs",
     "package:platform": "node scripts/package-platform.mjs",
     "test:package": "node scripts/test-package.mjs",
     "prepack": "npm run build",

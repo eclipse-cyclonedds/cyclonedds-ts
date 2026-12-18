@@ -42,6 +42,8 @@ test('C-generated peer interoperates with TypeScript-owned CDR over RTPS', { tim
   const exit = new Promise((resolve, reject) => { peer.on('error', reject); peer.on('exit', code => resolve(code)); });
   const p = new DomainParticipant();
   try {
+    const publications = p.createBuiltinReader('DCPSPublication');
+    const participants = p.createBuiltinReader('DCPSParticipant');
     const out = p.createTopic('DDSTS_Interop_Out', support); const back = p.createTopic('DDSTS_Interop_Back', support);
     const policy = { ...qos, partitions: ['ts-interop'] };
     const writer = out.createWriter(policy);
@@ -50,6 +52,12 @@ test('C-generated peer interoperates with TypeScript-owned CDR over RTPS', { tim
     const signal = AbortSignal.timeout(15000);
     while ((!reader.matchedCount || !writer.matchedCount) && !signal.aborted) await sleep(10);
     assert.ok(!signal.aborted, 'C peer discovery timed out');
+    const [remote] = reader.matchedEndpoints();
+    const discovered = publications.read(1024).find(x => x.key === remote.key);
+    assert.equal(discovered?.topicName, 'DDSTS_Interop_Back');
+    assert.deepEqual(discovered.qos.partitions, ['ts-interop']);
+    assert.notEqual(discovered.participantKey, p.guid);
+    assert.ok(participants.read(1024).some(x => x.key === discovered.participantKey));
     // The incoming callback runs on a Cyclone receive thread in this case.
     const stream = reader.samples({ signal });
     const pending = stream.next();

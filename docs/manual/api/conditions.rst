@@ -121,3 +121,25 @@ Notifications are coalesced. Drain available batches or use ``samples()``
 for a continuous stream. A listener acknowledges the statuses it handles.
 Avoid competing consumers of the same status or samples. Callbacks run on
 the Node.js event loop and can close or unsubscribe their own endpoint.
+
+Detailed status values
+----------------------
+
+Status getters return a snapshot and reset the corresponding change
+counters. Totals remain available. Match status includes the current
+count and the handle of the last peer involved.
+
+* Writers expose ``publicationMatchedStatus()``, ``livelinessLostStatus()``
+  and ``offeredDeadlineMissedStatus()``.
+* Readers expose ``subscriptionMatchedStatus()``, ``livelinessChangedStatus()``,
+  ``requestedDeadlineMissedStatus()``, ``sampleLostStatus()`` and
+  ``sampleRejectedStatus()``. The last reports the rejection reason and
+  instance handle.
+* Both expose ``incompatibleQosStatus()``.
+* Topics expose ``inconsistentTopicStatus()`` and the ``inconsistentTopic``
+  event. Explicit subscribers support the ``dataOnReaders`` event.
+  Both events work with status conditions and listeners.
+
+DDS gives the subscriber's ``dataOnReaders`` listener precedence over
+``dataAvailable`` callbacks on its readers. Drain the readers from that
+listener or remove it before using reader-level listeners or iterators.

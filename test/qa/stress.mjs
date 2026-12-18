@@ -26,11 +26,18 @@ let delivered = 0;
 async function cycle(index) {
   const p = new DomainParticipant();
   try {
+    const publications = p.createBuiltinReader('DCPSPublication');
+    const publisher = p.createPublisher({ groupData: Buffer.of(1) });
+    const subscriber = p.createSubscriber();
     const topic = p.createTopic('QA_Burst_' + process.pid, HelloWorld_MsgType);
     const qos = { reliability: 'reliable', historyDepth: batch, dataRepresentation: index % 2 ? 'xcdr1' : 'xcdr2' };
-    const reader = topic.createReader(qos);
+    const reader = subscriber.createReader(topic, qos);
     const mirror = topic.createReader(qos);
-    const writer = topic.createWriter(qos);
+    const writer = publisher.createWriter(topic, qos);
+    const announced = publications.take(1024).find(x => x.key === writer.guid);
+    assert.equal(announced?.participantKey, p.guid);
+    assert.equal(announced.qos.groupData[0], 1);
+    assert.equal(writer.publicationMatchedStatus().currentCount, 2);
     assert.equal(writer.matchedCount, 2);
     const unread = reader.createReadCondition({ sampleState: 'not-read' });
     const guard = p.createGuardCondition();

@@ -53,11 +53,14 @@ public:
     std::unique_ptr<dds_listener_t, decltype(&dds_delete_listener)> listener(dds_create_listener(nullptr), dds_delete_listener);
     if (!listener) throw std::bad_alloc();
     // Keep status bits set until JavaScript acknowledges them.
+    if (mask & DDS_DATA_ON_READERS_STATUS)
+      dds_lset_data_on_readers_arg(listener.get(), [](dds_entity_t, void *arg) { wake(arg); }, this, false);
     if (mask & DDS_DATA_AVAILABLE_STATUS)
       dds_lset_data_available_arg(listener.get(), [](dds_entity_t, void *arg) { wake(arg); }, this, false);
 #define DDSTS_LISTEN(NAME, name) \
     if (mask & DDS_##NAME##_STATUS) \
       dds_lset_##name##_arg(listener.get(), [](dds_entity_t, dds_##name##_status_t, void *arg) { wake(arg); }, this, false)
+    DDSTS_LISTEN(INCONSISTENT_TOPIC, inconsistent_topic);
     DDSTS_LISTEN(PUBLICATION_MATCHED, publication_matched);
     DDSTS_LISTEN(SUBSCRIPTION_MATCHED, subscription_matched);
     DDSTS_LISTEN(LIVELINESS_LOST, liveliness_lost);

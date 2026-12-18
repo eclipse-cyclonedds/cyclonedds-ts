@@ -28,3 +28,21 @@ Both endpoints expose ``matchedCount`` and ``matchedEndpoints()`` snapshots.
 The latter includes handles, topic and type names and optional type IDs.
 ``incompatibleQosStatus()`` returns the total, change count, last policy ID
 and policy name. Reading it resets the change count.
+
+Discovery and lifecycle policies
+----------------------------------
+
+* Pass ``{ entityName, userData }`` as the second argument to
+  ``new DomainParticipant(domainId, qos)`` or as reader or writer policies.
+* Pass ``{ topicData }`` as the third argument to ``createTopic()``.
+* Explicit publishers and subscribers accept ``entityName``, ``partitions``,
+  ``groupData`` and ``presentation``. Set partitions on the group once.
+  Presentation specifies ``accessScope`` (instance, topic or group) and
+  optional booleans ``coherentAccess`` and ``orderedAccess``. These policies
+  are passed to DDS for matching. Cyclone DDS 11.1 does not implement
+  group-wide ordering or coherent delivery.
+* Readers accept ``autopurgeNoWriterSamplesDelayMs`` and
+  ``autopurgeDisposedSamplesDelayMs``. Each omitted delay is infinite.
+
+Use nonempty names without NUL and supply binary data as a Uint8Array
+or Buffer. Discovery metadata can be visible to other participants.
