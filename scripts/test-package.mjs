@@ -93,6 +93,9 @@ try {
   `);
   // This launcher must discover the bundled compiler and backend with no installed core.
   execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
+  await writeFile(join(temp, 'Packed.idl'), 'bitset Controls { bitfield<1> active; bitfield<7> level; }; struct Packet { Controls bits; };');
+  execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', '--lower-bitsets', 'Packed.idl', '-o', 'generated'],
+    { cwd: temp, env, stdio: 'pipe' });
   // The bundled idlc also retains its standard -l ts interface.
   const tools = join(temp, 'node_modules', ...platform.name.split('/'));
   const installed = JSON.parse(await readFile(join(tools, 'package.json'), 'utf8'));
@@ -103,6 +106,10 @@ try {
 import assert from 'node:assert/strict';
 import { DomainParticipant } from '@cyclonedds/ts';
 import { MessageType, State } from './generated/Message.mjs';
+import { Controls, PacketType } from './generated/Packed.mjs';
+const control = { active: true, level: 11 };
+const packed = PacketType.serialize({ bits: Controls.pack(control) });
+assert.deepEqual(Controls.unpack(PacketType.deserialize(packed).bits), control);
 const participant = new DomainParticipant();
 try {
   const topic = participant.createTopic('DDSTS_Package_' + process.pid, MessageType);

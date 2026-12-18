@@ -15,12 +15,14 @@ export interface UnionCase {
 /** OMG XTypes schemas emitted from Cyclone's IDL AST. */
 export type Schema =
   | { kind: 'boolean' | 'int8' | 'uint8' | 'int16' | 'uint16' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'float64'; octet?: boolean; char8?: boolean }
+  | { kind: 'ref'; typeName: string }
+  | { kind: 'bitmask'; typeName: string; bitBound: number; extensibility: Extensibility; positions: Record<string, number> }
   | { kind: 'enum'; typeName: string; bitBound: number; defaultValue: number; extensibility: Extensibility; literals: Record<string, number> }
   | { kind: 'union'; key?: boolean; typeName: string; extensibility: Extensibility; representations: readonly DataRepresentation[];
       discriminator: Schema; cases: readonly UnionCase[] }
   | { kind: 'string'; bound?: number }
   | { kind: 'sequence'; element: Schema; bound?: number }
-  | { kind: 'array'; element: Schema; length: number }
+  | { kind: 'array'; element: Schema; length: number; dimensions?: readonly number[] }
   | { kind: 'struct'; typeName?: string; extensibility?: Extensibility; representations?: readonly DataRepresentation[]; fields: readonly Field[] };
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_SIZE = 16 * 1024 * 1024;
@@ -28,6 +30,7 @@ const widths: Record<string, number> = { boolean: 1, int8: 1, uint8: 1, int16: 2
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 class Stream {
   offset = 4;
+  recursion = 0;
   origin = 4;
   limit: number;
   private numeric: DataView | undefined;
@@ -75,6 +78,7 @@ function set(object: Record<string, unknown>, name: string, value: unknown): voi
   Object.defineProperty(object, name, { value, enumerable: true, writable: true, configurable: true });
 }
 function defaults(s: Schema): unknown {
+  if (s.kind === 'bitmask') return s.bitBound > 32 ? 0n : 0;
   if (s.kind === 'enum') return s.defaultValue;
   if (s.kind === 'union') {
     const discriminator = defaults(s.discriminator);
@@ -84,7 +88,11 @@ function defaults(s: Schema): unknown {
   if (s.kind === 'struct') {
     const out = {}; for (const field of s.fields) if (!field.optional) set(out, field.name, defaults(field.type)); return out;
   }
-  if (s.kind === 'array') return Array.from({ length: s.length }, () => defaults(s.element));
+  if (s.kind === 'array') {
+    const dims = s.dimensions ?? [s.length];
+    const make = (i: number): unknown => i === dims.length ? defaults(s.element) : Array.from({ length: dims[i]! }, () => make(i + 1));
+    return make(0);
+  }
   if (s.kind === 'sequence') return [];
   if (s.kind === 'string') return '';
   if (s.kind === 'boolean') return false;
@@ -219,7 +227,23 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
   };
   return c.version === 2 && ext !== 'final' ? delimited(c, members, ext === 'appendable') : members(c.limit);
 }
+// Resolve named back-references on the private schema copy. The public
+// schema remains finite and can be fingerprinted or cloned for native use.
+const references = new WeakMap<Schema, Schema>();
+const masks = new WeakMap<Schema, bigint>();
 function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
+  if (s.kind === 'ref') {
+    if (c.recursion >= 64) fail(path, 'recursive sample exceeds 64 levels');
+    c.recursion++;
+    try { return visit(references.get(s)!, c, value, path); }
+    finally { c.recursion--; }
+  }
+  if (s.kind === 'bitmask') {
+    const kind = s.bitBound <= 8 ? 'uint8' : s.bitBound <= 16 ? 'uint16' : s.bitBound <= 32 ? 'uint32' : 'uint64';
+    const bits = visit({ kind }, c, value, path) as number | bigint;
+    if (BigInt(bits) & ~masks.get(s)!) fail(path, 'undeclared bitmask position');
+    return bits;
+  }
   if (s.kind === 'union') return union(s, c, value, path);
   if (s.kind === 'enum') {
     const kind = s.bitBound <= 8 ? 'uint8' : s.bitBound <= 16 ? 'uint16' : 'uint32';
@@ -254,6 +278,24 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
   }
   if (s.kind === 'sequence' || s.kind === 'array') {
     const collection = () => {
+      // A multidimensional array has one wire header for the whole matrix.
+      if (s.kind === 'array' && s.dimensions) {
+        const dims = s.dimensions;
+        const row = (i: number, input: unknown, name: string): unknown => {
+          if (i === dims.length) return visit(s.element, c, input, name);
+          const n = dims[i]!;
+          const bytes = i === dims.length - 1 && s.element.kind === 'uint8' && s.element.octet;
+          if (!c.reading && ((!Array.isArray(input) && !(bytes && input instanceof Uint8Array)) || input.length !== n))
+            fail(name, 'invalid array dimension');
+          const result = c.reading ? new Array<unknown>(n) : undefined;
+          for (let j = 0; j < n; ++j) {
+            const item = row(i + 1, c.reading ? undefined : (input as unknown[])[j], name + '[' + j + ']');
+            if (result) result[j] = item;
+          }
+          return result;
+        };
+        return row(0, value, path);
+      }
       const octets = s.element.kind === 'uint8' && s.element.octet;
       if (!c.reading && !Array.isArray(value) && !(octets && value instanceof Uint8Array)) fail(path, 'expected array');
       const n = c.reading ? (s.kind === 'sequence' ? c.u32() : s.length) : (value as unknown[]).length;
@@ -316,9 +358,35 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
   (view[`set${suffix}` as keyof DataView] as Function).call(view, p, value, c.little);
   return value;
 }
-function representations(schema: Schema, depth = 0): DataRepresentation[] {
+function representations(schema: Schema, parents: Schema[] = []): DataRepresentation[] {
+  const depth = parents.length;
   if (depth > 128) throw new TypeError('Schema nesting exceeds 128 levels');
   let allowed: DataRepresentation[] = ['xcdr1', 'xcdr2'];
+  if (schema.kind === 'ref') {
+    let indirect = false;
+    for (let i = depth - 1; i >= 0; i--) {
+      const parent = parents[i]!;
+      if (parent.kind === 'sequence') indirect = true;
+      if ((parent.kind === 'struct' || parent.kind === 'union') && parent.typeName === schema.typeName) {
+        if (!indirect) throw new TypeError('Recursive members require a sequence');
+        references.set(schema, parent);
+        return allowed;
+      }
+    }
+    throw new TypeError('Unknown recursive type ' + schema.typeName);
+  }
+  if (schema.kind === 'bitmask') {
+    if (!Number.isInteger(schema.bitBound) || schema.bitBound < 1 || schema.bitBound > 64)
+      throw new TypeError('Invalid bitmask bound');
+    let mask = 0n;
+    for (const pos of Object.values(schema.positions)) {
+      if (!Number.isInteger(pos) || pos < 0 || pos >= schema.bitBound || (mask & (1n << BigInt(pos))))
+        throw new TypeError('Invalid bitmask position');
+      mask |= 1n << BigInt(pos);
+    }
+    masks.set(schema, mask);
+  }
+  parents.push(schema);
   if (schema.kind === 'union') {
     allowed = allowed.filter(r => schema.representations.includes(r) && (r === 'xcdr2' || schema.extensibility === 'final'));
     const ids = new Set<number>(), labels = new Set<unknown>();
@@ -332,7 +400,7 @@ function representations(schema: Schema, depth = 0): DataRepresentation[] {
         if (labels.has(label)) throw new TypeError('Duplicate union label');
         labels.add(label);
       }
-      const child = representations(branch.type, depth + 1);
+      const child = representations(branch.type, parents);
       allowed = allowed.filter(r => child.includes(r));
     }
   } else if (schema.kind === 'struct') {
@@ -347,9 +415,18 @@ function representations(schema: Schema, depth = 0): DataRepresentation[] {
         throw new TypeError('Invalid or duplicate struct member ID/name');
       if (field.optional && field.key) throw new TypeError('Key fields cannot be optional');
       ids.add(id); names.add(field.name);
-      const child = representations(field.type, depth + 1); allowed = allowed.filter(r => child.includes(r));
+      const child = representations(field.type, parents); allowed = allowed.filter(r => child.includes(r));
     }
-  } else if (schema.kind === 'array' || schema.kind === 'sequence') allowed = representations(schema.element, depth + 1);
+  } else if (schema.kind === 'array' || schema.kind === 'sequence') {
+    if (schema.kind === 'array' && schema.dimensions) {
+      const dims = schema.dimensions;
+      if (dims.length < 2 || dims.length + depth >= 128 || dims.some(n => !Number.isInteger(n) || n < 1) ||
+          dims.reduce((a, b) => a * b, 1) !== schema.length || schema.length > 1_000_000)
+        throw new TypeError('Invalid array dimensions');
+    }
+    allowed = representations(schema.element, parents);
+  }
+  parents.pop();
   if (!allowed.length) throw new TypeError('Type has no supported common data representation');
   return allowed;
 }

@@ -44,7 +44,7 @@ test('frontend and backend reject unsupported or invalid IDL with source diagnos
     'struct X { X recursive; };', 'struct X { long n; long n; };', 'struct X { sequence<long,0> x; };',
     'struct X { long a; }; struct XType { long b; };',
     'module A { struct B { long n; }; }; struct A_B { long n; };',
-    'struct X { long values[2][2]; };', 'enum E { A, A };'];
+    'struct X { long values[1001][1000]; };', 'enum E { A, A };'];
   for (let i = 0; i < cases.length; i++) {
     const out = join(dir, `bad-${i}`); await mkdir(out);
     await assert.rejects(generate(out, cases[i]), error => {
@@ -228,4 +228,124 @@ test('XTypes metadata includes nested dependencies and honors idlc -t', async ()
   assert.equal(bare.xtypes, undefined);
   const sample = { p: { x: 9 } };
   assert.deepEqual(frame.serialize(sample), bare.serialize(sample));
+}));
+
+test('forward references preserve recursive sequences and limit sample recursion', async () => fixture(async dir => {
+  const { ts } = await generate(dir, `
+    module Graph {
+      struct Node;
+      @final struct Node { long id; sequence<Node, 2> children; };
+    };
+  `);
+  assert.match(ts, /Array<Graph_Node>/);
+  const { Graph_NodeType: tree } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  const leaf = { id: 2, children: [] };
+  const root = { id: 1, children: [leaf, leaf] };
+  for (const representation of tree.representations) {
+    const bytes = tree.serialize(root, { representation });
+    assert.deepEqual(tree.deserialize(bytes), root);
+    assert.throws(() => tree.deserialize(bytes.subarray(0, -1)));
+  }
+  assert.throws(() => tree.serialize({ id: 0, children: [leaf, leaf, leaf] }), /length/);
+  root.children = [root];
+  assert.throws(() => tree.serialize(root), /recursive sample/);
+}));
+
+test('inherited keys, sparse bitmasks, 64-bit flags and array shapes', async () => fixture(async dir => {
+  const { ts } = await generate(dir, `
+    @bit_bound(8) bitmask Flags { First, @position(7) Last };
+    @bit_bound(64) bitmask Wide { @position(63) High };
+    @final struct Base { @key long id; };
+    @final struct Middle : Base { Flags bits; };
+    @final struct Child : Middle { Wide mask; octet pixels[2][3]; };
+  `);
+  assert.match(ts, /Partial<Child> & Pick<Child, "id">/);
+  const { ChildType: child, Flags, Wide } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.equal(Flags.Last, 128);
+  assert.equal(Wide.High, 1n << 63n);
+  const value = { id: 1, bits: 129, mask: Wide.High, pixels: [[1, 2, 3], [4, 5, 6]] };
+  for (const representation of child.representations) {
+    const bytes = child.serialize({ ...value, pixels: value.pixels.map(row => Buffer.from(row)) }, { representation });
+    assert.deepEqual(child.deserialize(bytes), value);
+    bytes[8] = 2;
+    assert.throws(() => child.deserialize(bytes), /bitmask/);
+    assert.doesNotThrow(() => child.serializeInstance({ id: 1 }, representation));
+  }
+  assert.throws(() => child.serialize({ ...value, bits: 2 }), /bitmask/);
+  assert.throws(() => child.serialize({ ...value, mask: 1 }), /bigint/);
+  assert.throws(() => child.serialize({ ...value, pixels: [[1], [2]] }), /dimension/);
+}));
+
+test('opt-in bitsets emit typed helpers and a matching IDL wire definition', async () => fixture(async dir => {
+  const input = join(dir, 'Packed.idl');
+  const output = join(dir, 'nested');
+  const compile = () => execFileSync(process.execPath, ['src/idlts/cli.mjs', '--lower-bitsets', '-D', 'SIZE=3',
+    '--runtime', '../../../dist/index.js', '-o', output, input], { stdio: 'pipe' });
+  await writeFile(input, `module Demo {
+    bitset Mode { bitfield<1> active; bitfield<SIZE, int8> delta; bitfield<4>; };
+    bitset Extended : Mode { bitfield<40> count; };
+    struct Record { Extended bits; };
+  };`);
+  compile();
+  const wire = join(output, 'Packed.wire.idl');
+  assert.match(await readFile(wire, 'utf8'), /typedef unsigned long long Extended;/);
+  execFileSync(config.idlc, ['-x', 'final', '-o', output, wire], { stdio: 'pipe' });
+  const { Demo_Mode, Demo_Extended: layout, Demo_RecordType: record } =
+    await import(pathToFileURL(join(output, 'Packed.mjs')));
+  assert.equal(Demo_Mode.pack({ active: true, delta: -1 }), 15);
+  const fields = { active: true, delta: -4, count: (1n << 40n) - 1n };
+  const bits = layout.pack(fields);
+  assert.equal(bits, 0xffffffffff09n);
+  assert.deepEqual(layout.unpack(record.deserialize(record.serialize({ bits })).bits), fields);
+  assert.throws(() => layout.pack({ ...fields, delta: 4 }), /range/);
+  assert.throws(() => layout.pack({ ...fields, active: 1 }), /boolean/);
+  assert.throws(() => layout.unpack(1n << 48n), /range/);
+  await writeFile(join(output, 'use.ts'), `
+    import { Demo_Extended } from './Packed.js';
+    const bits: bigint = Demo_Extended.pack({ active: true, delta: -2, count: 4n });
+    const delta: number = Demo_Extended.unpack(bits).delta;
+    // @ts-expect-error a 40-bit field requires bigint
+    Demo_Extended.pack({ active: true, delta: -2, count: 4 });
+  `);
+  execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--strict', '--noEmit', '--skipLibCheck',
+    '--target', 'ES2022', '--module', 'NodeNext', join(output, 'use.ts')], { stdio: 'pipe' });
+  await writeFile(input, 'bitset Bad { bitfield<64> a; bitfield<1> b; };');
+  assert.throws(compile, /1 to 64/);
+}));
+
+test('module constants export evaluated values without losing integer precision', async () => fixture(async dir => {
+  await generate(dir, `module Values {
+    const double Pi = 3.141592653589793;
+    const string Label = "sensor";
+    const boolean Ready = TRUE;
+    const unsigned long long High = 0x8000000000000000;
+    const long Bound = 3 * 7;
+    enum Mode { Idle, Active };
+    const Mode Start = Active;
+  };`);
+  const constants = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.equal(constants.Values_Pi, Math.PI);
+  assert.equal(constants.Values_Label, 'sensor');
+  assert.equal(constants.Values_Ready, true);
+  assert.equal(constants.Values_High, 1n << 63n);
+  assert.equal(constants.Values_Bound, 21);
+  assert.equal(constants.Values_Start, constants.Values_Mode.Active);
+}));
+
+test('mutually recursive structs and a recursive union resolve to the right ancestor', async () => fixture(async dir => {
+  await generate(dir, `module Graph {
+    struct Branch;
+    struct Leaf { sequence<Branch,2> links; };
+    struct Branch { sequence<Leaf,2> leaves; };
+    union Choice;
+    @final union Choice switch(long) { case 0: long leaf; default: sequence<Choice> nodes; };
+  };`);
+  const { Graph_ChoiceType, Graph_BranchType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  for (const [support, sample] of [
+    [Graph_BranchType, { leaves: [{ links: [{ leaves: [] }] }] }],
+    [Graph_ChoiceType, { discriminator: 1, value: [{ discriminator: 0, value: 22 }] }]
+  ]) {
+    for (const representation of support.representations)
+      assert.deepEqual(support.deserialize(support.serialize(sample, { representation })), sample);
+  }
 }));

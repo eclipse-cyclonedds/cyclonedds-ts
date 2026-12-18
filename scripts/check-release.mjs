@@ -26,7 +26,7 @@ for (const filename of archives) {
   if (manifest.name === pkg.name) {
     assert.deepEqual(manifest.optionalDependencies, pins);
     assert.deepEqual(json('npm/platforms.json'), platforms);
-    required.push('dist/index.js', 'dist/index.d.ts', 'dist/platform.js', 'dist/serialization.js', 'dist/history.js', 'dist/history.d.ts', 'src/idlts/cli.mjs');
+    required.push('dist/index.js', 'dist/index.d.ts', 'dist/platform.js', 'dist/serialization.js', 'dist/history.js', 'dist/history.d.ts', 'dist/bitsets.js', 'dist/bitsets.d.ts', 'src/idlts/cli.mjs', 'src/idlts/bitsets.mjs');
   } else {
     const meta = manifest.cyclonedds;
     const target = platforms[meta.platform];

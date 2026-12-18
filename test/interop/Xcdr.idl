@@ -81,3 +81,19 @@ module Mapping {
   };
   @final struct Event { @key long id; Choice detail; @optional Mode previous; };
 };
+
+module Advanced {
+  @bit_bound(10) bitmask Options { Enabled, @position(9) Fast };
+  @bit_bound(64) bitmask Wide { Low, @position(63) High };
+  @final struct Base { @key long id; };
+  @final struct Derived : Base {
+    Options flags;
+    sequence<Options, 4> history;
+    Wide wide;
+    long grid[2][3];
+  };
+  struct KeyTree;
+  @final struct KeyTree { @key long id; sequence<KeyTree, 4> children; };
+  struct Tree;
+  @final struct Tree { long id; sequence<Tree, 4> children; };
+};
