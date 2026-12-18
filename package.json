@@ -14,24 +14,29 @@
     }
   },
   "bin": {
+    "ddsts": "src/cli/ddsts.mjs",
     "idlts": "src/idlts/cli.mjs"
   },
   "files": [
     "dist",
     "npm/platforms.json",
+    "src/cli/ddsts.mjs",
     "src/idlts/cli.mjs",
     "src/idlts/bitsets.mjs"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/generator.test.mjs test/platform.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
+    "test": "npm run build && node --test test/cli.test.mjs test/generator.test.mjs test/platform.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
     "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
+    "generate:instances": "node src/idlts/cli.mjs examples/instances/Reading.idl -o examples/instances/generated",
+    "examples": "npm run build && npm run generate:example && npm run generate:instances && node examples/instances/lifecycle.mjs && node examples/diagnostics/matching.mjs && node examples/loans/frames.mjs",
     "qa:prepare": "npm run build && npm run generate:example && npm run generate:xcdr-test",
+    "test:shared-memory": "npm run qa:prepare && node test/qa/shared-memory.mjs",
     "test:stress": "npm run qa:prepare && node --expose-gc test/qa/stress.mjs",
     "test:fuzz": "npm run qa:prepare && node test/qa/serialization.mjs",
     "test:leaks": "npm run qa:prepare && sh test/qa/leaks.sh",
     "test:python": "npm run qa:prepare && node --test test/qa/interop.mjs",
-    "test:integration": "npm run qa:prepare && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs test/discovery-integration.mjs",
+    "test:integration": "npm run qa:prepare && npm run generate:instances && node --test test/cli-integration.mjs test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs test/discovery-integration.mjs test/loans-integration.mjs",
     "package:platform": "node scripts/package-platform.mjs",
     "test:package": "node scripts/test-package.mjs",
     "prepack": "npm run build",

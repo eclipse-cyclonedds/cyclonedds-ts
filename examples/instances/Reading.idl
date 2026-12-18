@@ -1,0 +1,4 @@
+@final struct Reading {
+  @key unsigned long sensor;
+  double temperature;
+};

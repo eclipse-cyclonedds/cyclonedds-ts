@@ -60,13 +60,37 @@ try {
       measure('encode', representation, size, encode, bytes);
       const binary = { ...sample, payload: Buffer.from(sample.payload) };
       measure('encode Buffer', representation, size, () => type.serialize(binary, { representation }), bytes);
+      const target = Buffer.alloc(bytes.length);
+      measure('encode into', representation, size, () => type.serializeInto(binary, target, { representation }), bytes.length);
+      assert.deepEqual(target, bytes);
       measure('decode', representation, size, () => type.deserialize(bytes), sample);
+      measure('decode view', representation, size, () => type.deserialize(bytes, { octets: 'view' }), binary);
       measure('local write + take', representation, size, () => {
         writer.write(sample);
         const [received] = reader.take(1);
         if (!received) throw Error('Local DDS sample unavailable after write');
         return received;
       }, sample);
+      measure('local write + takeOne', representation, size, () => {
+        writer.write(sample);
+        return reader.takeOne();
+      }, sample);
+      measure('local Buffer + takeOne', representation, size, () => {
+        writer.write(binary);
+        return reader.takeOne();
+      }, sample);
+      measure('local loan + view', representation, size, () => {
+        writer.writeLoaned(binary, bytes.length);
+        const batch = reader.takeLoaned(1);
+        try {
+          const frame = batch.samples[0];
+          if (!frame?.data) throw Error('Missing loaned sample');
+          const msg = type.deserialize(frame.data, { octets: 'view' });
+          return msg.userID === 1 && msg.payload.length === size && msg.payload[size - 1] === (size - 1) % 256;
+        } finally { batch.returnLoan(); }
+      }, true);
+      // Let Node process finalizers between synchronous loan benchmarks.
+      await new Promise(resolve => setImmediate(resolve));
     }
   }
   if (duration) for (const representation of ['xcdr1', 'xcdr2']) {

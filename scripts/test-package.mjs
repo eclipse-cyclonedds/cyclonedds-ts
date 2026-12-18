@@ -91,6 +91,11 @@ try {
     @final union Payload switch(State) { case Ready: string text; case Busy: long count; };
     @mutable struct Message { @key @id(9) DeviceId id; @id(2) Payload payload; @optional @id(3) State prior; };
   `);
+  const doctor = JSON.parse(execFileSync(process.execPath,
+    [join('node_modules/@cyclonedds/ts', installedMain.bin.ddsts), 'doctor', '--json'],
+    { cwd: temp, env, encoding: 'utf8' }));
+  assert.equal(doctor.ok, true);
+  assert.equal(doctor.version, installedMain.version);
   // This launcher must discover the bundled compiler and backend with no installed core.
   execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
   await writeFile(join(temp, 'Packed.idl'), 'bitset Controls { bitfield<1> active; bitfield<7> level; }; struct Packet { Controls bits; };');

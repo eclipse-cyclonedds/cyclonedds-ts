@@ -2,7 +2,7 @@ import { anyState, LocalHistory, stateMask, type StateFilter } from './history.j
 export type { StateFilter } from './history.js';
 import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
-import type { DataRepresentation, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
+import type { DataRepresentation, DeserializationOptions, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
 export * from './serialization.js';
 export * from './bitsets.js';
 
@@ -18,7 +18,11 @@ export interface TypeSupport<T, K extends Partial<T> = Partial<T>> {
   readonly defaultRepresentation: DataRepresentation;
   readonly extensibility: Extensibility;
   serialize(value: T, options?: SerializationOptions): Buffer;
-  deserialize(data: Uint8Array): T;
+  serializeInto?(value: T, destination: Uint8Array, options?: SerializationOptions): number;
+  deserialize(data: Uint8Array, options?: DeserializationOptions): T;
+}
+export interface GeneratedTypeSupport<T, K extends Partial<T> = Partial<T>> extends TypeSupport<T, K> {
+  serializeInto(value: T, destination: Uint8Array, options?: SerializationOptions): number;
 }
 export type InstanceHandle = bigint;
 export interface IncompatibleQosStatus {
@@ -98,6 +102,9 @@ export interface ResourceLimits {
 }
 /** Durations use whole milliseconds. Omit a policy to use the DDS default. */
 export interface Qos extends ParticipantQos {
+  /** Omit for Cyclone defaults. An empty list disables PSMX. */
+  psmxInstances?: readonly string[];
+  requireSharedMemory?: boolean;
   /** Reader only. Omitted purge delays are infinite. */
   autopurgeNoWriterSamplesDelayMs?: number;
   autopurgeDisposedSamplesDelayMs?: number;
@@ -139,6 +146,11 @@ interface Native {
   createWriter(topic: number, qos: Qos, owner?: number): number;
   createReader(topic: number, qos: Qos, owner?: number): number;
   write(writer: number, value: Buffer): void;
+  writeLoaned(writer: number, capacity: number, encode: (target: ArrayBuffer) => number): void;
+  sharedMemory(endpoint: number): boolean;
+  release(buffer: ArrayBuffer): void;
+  receive(reader: number, max: number, mask: number, take: boolean, info: true, loan: true): NativeLoan[];
+  receive(reader: number, max: 1, mask: number, take: true, info: false, loan: false, single: true): Buffer | undefined;
   receive(reader: number, max: number, mask: number, take: boolean, info: true): Sample<Buffer>[];
   receive(reader: number, max: number, mask: number, take: boolean, info: false): Buffer[];
   condition(parent: number, kind: 'guard' | 'waitset' | 'read', mask?: number): number;
@@ -204,6 +216,12 @@ function checkGroup(qos: GroupQos): void {
 }
 function checkQos(qos: Qos, writer = false): void {
   checkMetadata(qos, 'endpoint');
+  const instances = qos.psmxInstances;
+  if (instances !== undefined && (!Array.isArray(instances) || new Set(instances).size !== instances.length ||
+      Array.from(instances).some(n => typeof n !== 'string' || !n || n.includes('\0'))))
+    throw new TypeError('Expected unique nonempty PSMX instance names');
+  if (qos.requireSharedMemory !== undefined && typeof qos.requireSharedMemory !== 'boolean')
+    throw new TypeError('requireSharedMemory must be boolean');
   for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
     const value = qos[key];
     if (value !== undefined && !choices[key].includes(value)) throw new TypeError('Invalid ' + key);
@@ -616,6 +634,8 @@ abstract class Endpoint<T, K extends Partial<T> = Partial<T>> extends Observable
     super(native, handle, parent);
   }
   get guid(): string { this.ensureOpen(); return this.native.guid(this.handle); }
+  /** Transport capability, independent of actual routes to individual peers. */
+  get sharedMemoryAvailable(): boolean { this.ensureOpen(); return this.native.sharedMemory(this.handle); }
   /** Number of currently matched remote and local endpoints. */
   get matchedCount(): number { this.ensureOpen(); return this.native.matchedCount(this.handle); }
   /** Reading the status resets the change count, but preserves the total. */
@@ -655,9 +675,47 @@ export class DataWriter<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
   unregisterInstance(key: K | InstanceHandle): void {
     this.instance('unregister', key);
   }
+  /** Serialize directly into a native CDR allocation. Capacity includes encapsulation. */
+  writeLoaned(value: T, capacity: number): void {
+    this.ensureOpen();
+    integer(capacity, 4, 16 * 1024 * 1024, 'capacity');
+    const encode = this.type.serializeInto;
+    if (this.type.keyed || !encode) throw TypeError('Direct CDR writes require an unkeyed type with serializeInto');
+    this.native.writeLoaned(this.handle, capacity, buffer => {
+      return encode.call(this.type, value, Buffer.from(buffer), { representation: this.representation });
+    });
+  }
   write(value: T): void {
     this.ensureOpen();
     this.native.write(this.handle, this.type.serialize(value, { representation: this.representation }));
+  }
+}
+interface NativeLoan extends Sample<ArrayBuffer> { zeroCopy: boolean; viaPsmx: boolean }
+export interface LoanedSample extends Sample<Uint8Array> {
+  readonly zeroCopy: boolean;
+  /** True when the wrapper reconstructed the frame from serialized PSMX data. */
+  readonly viaPsmx: boolean;
+}
+
+/** Detached on return. An outstanding batch owns its storage even after reader close. */
+export class LoanedSamples {
+  readonly samples: readonly LoanedSample[];
+  #buffers: ArrayBuffer[] = [];
+  #returned = false;
+  constructor(private readonly native: Native, loans: NativeLoan[]) {
+    this.samples = loans.map(({ data, info, zeroCopy, viaPsmx }) => {
+      if (data) {
+        this.#buffers.push(data);
+      }
+      return { data: data && new Uint8Array(data), info, zeroCopy, viaPsmx };
+    });
+  }
+  get returned(): boolean { return this.#returned; }
+  returnLoan(): void {
+    if (this.#returned) return;
+    for (const buffer of this.#buffers) this.native.release(buffer);
+    this.#buffers.length = 0;
+    this.#returned = true;
   }
 }
 export interface SamplesOptions { signal?: AbortSignal; pollIntervalMs?: number; maxSamples?: number }
@@ -717,6 +775,20 @@ export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
     return this.native.receive(this.handle, max, mask, take, true).map(({ data, info }) => ({
       data: data === undefined ? undefined : this.type.deserialize(data), info
     }));
+  }
+  /** Same selection as take(1), without allocating a JS batch. */
+  takeOne(filter?: StateFilter): T | undefined {
+    this.ensureOpen();
+    if (this.history) return this.take(1, filter)[0];
+    const bytes = this.native.receive(this.handle, 1, filter ? stateMask(filter) : anyState, true, false, false, true);
+    return bytes && this.type.deserialize(bytes);
+  }
+  /** Borrow serialized samples. Shared, retained and keyed samples use isolated copies. */
+  takeLoaned(max = 32, filter: StateFilter = {}): LoanedSamples {
+    this.ensureOpen();
+    integer(max, 1, 65536, 'maxSamples');
+    if (this.history) throw TypeError('Loans are unavailable for filtered or query history');
+    return new LoanedSamples(this.native, this.native.receive(this.handle, max, stateMask(filter), true, true, true));
   }
   private values(max: number, take: boolean, filter: StateFilter): T[] {
     this.ensureOpen(); integer(max, 1, 65536, 'maxSamples');

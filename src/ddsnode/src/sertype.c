@@ -1,5 +1,6 @@
 #include "sertype.h"
 #include <dds/dds.h>
+#include <dds/ddsc/dds_psmx.h>
 #include <dds/ddsi/ddsi_radmin.h>
 #ifdef DDS_HAS_TYPELIB
 #include <dds/ddsi/ddsi_typelib.h>
@@ -14,7 +15,7 @@ struct ts_type { struct ddsi_sertype base; char fingerprint[65]; uint32_t extens
   struct ddsts_metadata meta;
   unsigned char storage[];
 };
-struct ts_data { struct ddsi_serdata base; uint32_t size; unsigned char bytes[]; };
+struct ts_data { struct ddsi_serdata base; uint32_t size; uint32_t psmx; unsigned char bytes[]; };
 /* Samples, if requested by Cyclone itself, are opaque CDR blobs. */
 struct ts_sample { size_t size; unsigned char *bytes; };
 static const struct ddsi_serdata_ops data_ops;
@@ -36,7 +37,31 @@ static bool valid(const struct ts_data *d) {
   const uint8_t expected = t->extensibility == 2 ? 10 : t->extensibility == 1 ? 8 : 6;
   return format == expected && (t->base.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR2);
 }
-static void data_free(struct ddsi_serdata *d) { free(d); }
+static void data_free(struct ddsi_serdata *d) {
+  if (d->loan) dds_loaned_sample_unref(d->loan);
+  free(d);
+}
+struct ddsi_serdata *ddsts_reserve(const struct ddsi_sertype *type, size_t capacity) {
+  if (type->serdata_ops != &data_ops || capacity < 4) return NULL;
+  struct ts_data *d = allocate(type, SDK_DATA, capacity);
+  return d ? &d->base : NULL;
+}
+unsigned char *ddsts_exclusive_bytes(struct ddsi_serdata *sample) {
+  // A read, a second reader or a reliable writer history can share the
+  // same sample. Never expose a mutable JS view into shared DDS storage.
+  if (sample->ops != &data_ops || sample->loan || ddsrt_atomic_ld32(&sample->refc) != 1) return NULL;
+  return ((struct ts_data *)sample)->bytes;
+}
+bool ddsts_received_via_psmx(const struct ddsi_serdata *sample) {
+  return sample->ops == &data_ops && ((const struct ts_data *)sample)->psmx;
+}
+bool ddsts_commit_size(struct ddsi_serdata *sample, size_t size) {
+  struct ts_data *d = (struct ts_data *)sample;
+  if (size > d->size || size < 4) return false;
+  d->size = (uint32_t)size;
+  memset(d->bytes + size, 0, (4u - size % 4u) % 4u);
+  return valid(d);
+}
 static uint32_t data_size(const struct ddsi_serdata *d) { return ((const struct ts_data *)d)->size; }
 static bool eqkey(const struct ddsi_serdata *a, const struct ddsi_serdata *b) { (void)a; (void)b; return true; }
 static struct ddsi_serdata *from_iov(const struct ddsi_sertype *t, enum ddsi_serdata_kind kind,
@@ -99,6 +124,31 @@ static struct ddsi_serdata *from_sample(const struct ddsi_sertype *t, enum ddsi_
   ddsrt_iovec_t iov = { .iov_base = s->bytes, .iov_len = s->size };
   return from_iov(t, kind, 1, &iov, s->size);
 }
+// PSMX sends the encapsulation separately. The application representation
+// contains pointers, so only serialized payloads can cross process boundaries.
+static struct ddsi_serdata *from_psmx(const struct ddsi_sertype *t, dds_loaned_sample_t *loan) {
+  const dds_psmx_metadata_t *md = loan->metadata;
+  if (md->sample_size > MAX_CDR - 4 || (md->sample_state != DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA &&
+      md->sample_state != DDS_LOANED_SAMPLE_STATE_SERIALIZED_KEY)) return NULL;
+  const enum ddsi_serdata_kind kind = md->sample_state == DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA ? SDK_DATA : SDK_KEY;
+  struct ts_data *d = allocate(t, kind, 4u + md->sample_size);
+  if (!d) return NULL;
+  memcpy(d->bytes, &md->cdr_identifier, 2);
+  memcpy(d->bytes + 2, &md->cdr_options, 2);
+  if (md->sample_size) memcpy(d->bytes + 4, loan->sample_ptr, md->sample_size);
+  if (!valid(d)) { free(d); return NULL; }
+  d->psmx = true;
+  d->base.timestamp.v = md->timestamp;
+  d->base.statusinfo = md->statusinfo;
+  return &d->base;
+}
+static struct ddsi_serdata *from_loan(const struct ddsi_sertype *t, enum ddsi_serdata_kind kind,
+                                    const char *sample, dds_loaned_sample_t *loan, bool require_cdr) {
+  (void)require_cdr;
+  struct ddsi_serdata *d = from_sample(t, kind, sample);
+  if (d) d->loan = loan;
+  return d;
+}
 static size_t print_data(const struct ddsi_sertype *t, const struct ddsi_serdata *b, char *dest, size_t size) {
   (void)t; (void)b; if (size) dest[0] = 0; return 0;
 }
@@ -110,7 +160,7 @@ static const struct ddsi_serdata_ops data_ops = {
   .from_keyhash = from_keyhash, .from_sample = from_sample, .to_ser = to_ser,
   .to_ser_ref = to_ref, .to_ser_unref = unref, .to_sample = to_sample,
   .to_untyped = to_untyped, .untyped_to_sample = untyped_to_sample, .free = data_free,
-  .print = print_data, .get_keyhash = keyhash
+  .print = print_data, .get_keyhash = keyhash, .from_psmx = from_psmx, .from_loaned_sample = from_loan
 };
 static void type_free(struct ddsi_sertype *t) { ddsi_sertype_fini(t); free(t); }
 static void zero_samples(const struct ddsi_sertype *t, void *samples, size_t count) {

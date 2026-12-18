@@ -15,3 +15,4 @@ through their parent objects.
    pub
    sub
    conditions
+   loans
