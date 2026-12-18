@@ -57,6 +57,34 @@ and notification tests after switching Node.js versions, run
 ``npm run test:package -- --reuse build/packages`` from the repository root.
 The directory must contain the main archive and the companion for that runtime.
 
+Validate an assembled release candidate
+---------------------------------------
+
+Check out the source revision used to build the candidate. Unpack the
+``npm-release`` artifact into an empty directory. From the checkout, run
+the following commands with Node.js 24.
+
+.. code-block:: console
+
+   $ npm ci --include=dev --omit=optional --ignore-scripts
+   $ npm run release:candidate -- --directory build/packages --seconds 3600
+
+The validator checks shared versions, all nine archives against the
+original checksum manifest, package metadata and release notes. It then
+installs the local platform pair in a temporary project. The installed
+package must pass the delivery smoke test, match the reviewed API and
+compile a strict TypeScript consumer using freshly generated IDL types.
+The final step runs the :doc:`soak test </testing>` against that installation
+with a 30-second allowance for startup and shutdown. An incomplete
+artifact fails validation. Use ``npm run test:package -- --reuse build/packages
+--soak-seconds 30`` for a local pair without the full archive checks.
+
+The release workflow runs the candidate on Linux x64 after all platform
+compatibility jobs. Branch and pull request runs use a 20-second check.
+Manual and tag runs use one hour. Inspect the ``candidate-validation``
+log artifact before approving publication. Validation never publishes a
+prerelease or changes the shared numeric version.
+
 Prepare archives
 ----------------
 

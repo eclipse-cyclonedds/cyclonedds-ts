@@ -30,7 +30,11 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/cli.test.mjs test/generator.test.mjs test/platform.test.mjs test/release.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
+    "api:check": "npm run build && node scripts/check-api.mjs",
+    "api:update": "npm run build && node scripts/check-api.mjs --update",
+    "test:soak": "npm run build && node --expose-gc test/qa/soak.mjs",
+    "release:candidate": "node scripts/validate-candidate.mjs",
+    "test": "npm run api:check && node --test test/cli.test.mjs test/generator.test.mjs test/platform.test.mjs test/release.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
     "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
     "generate:instances": "node src/idlts/cli.mjs examples/instances/Reading.idl -o examples/instances/generated",
     "examples": "npm run build && npm run generate:example && npm run generate:instances && node examples/instances/lifecycle.mjs && node examples/diagnostics/matching.mjs && node examples/loans/frames.mjs",

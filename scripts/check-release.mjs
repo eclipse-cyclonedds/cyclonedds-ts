@@ -4,8 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 
-const directory = resolve(process.argv[2] ?? 'build/packages');
+const { values, positionals } = parseArgs({ options: { verify: { type: 'boolean' } }, allowPositionals: true });
+if (positionals.length > 1) throw Error('Expected one release archive directory');
+const directory = resolve(positionals[0] ?? 'build/packages');
 const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
 const platforms = JSON.parse(await readFile(new URL('../npm/platforms.json', import.meta.url)));
 const pins = Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version]));
@@ -13,7 +16,12 @@ assert.deepEqual(pkg.optionalDependencies, pins);
 const archives = [pkg.name, ...Object.keys(pins)].map(name => name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
 assert.deepEqual((await readdir(directory)).filter(f => f.endsWith('.tgz')).sort(), archives.sort(), 'Unexpected release archive set');
 
-const checksums = [];
+const sumsPath = join(directory, 'SHA256SUMS');
+const checksums = await Promise.all(archives.map(async filename =>
+  createHash('sha256').update(await readFile(join(directory, filename))).digest('hex') + '  ' + filename));
+const sums = checksums.join('\n') + '\n';
+const { verify } = values;
+if (verify) assert.equal(await readFile(sumsPath, 'utf8'), sums, 'Candidate SHA256SUMS mismatch');
 for (const filename of archives) {
   const path = join(directory, filename);
   const tar = (...args) => execFileSync('tar', args, { encoding: 'utf8' });
@@ -53,7 +61,6 @@ for (const filename of archives) {
     }
   }
   for (const file of required) assert.ok(files.has('package/' + file), filename + ' missing ' + file);
-  checksums.push(createHash('sha256').update(await readFile(path)).digest('hex') + '  ' + filename);
 }
-await writeFile(join(directory, 'SHA256SUMS'), checksums.join('\n') + '\n');
+if (!verify) await writeFile(sumsPath, sums);
 console.log(checksums.join('\n'));

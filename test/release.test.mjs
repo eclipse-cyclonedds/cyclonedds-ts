@@ -88,3 +88,30 @@ test('publishing preflights all versions, retries identical releases and stops b
   await publishAll(files, name => name === names[0] ? present({ ...provenance, integrity: files[0].integrity }) : {}, publish);
   assert.deepEqual(published, files.slice(1).map(f => f.path));
 });
+
+test('candidate validation checks the full archive set and never regenerates untrusted checksums', t => {
+  const dir = fixture(t);
+  const check = () => execFileSync(process.execPath, ['scripts/validate-candidate.mjs', '--directory', dir, '--seconds', '1'],
+    { stdio: 'pipe', env: { ...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: pkg.version } });
+  assert.throws(check, /Unexpected release archive set/);
+  for (const name of [pkg.name, ...Object.keys(pkg.optionalDependencies)])
+    writeFileSync(join(dir, name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz'), 'changed');
+  const sums = join(dir, 'SHA256SUMS');
+  writeFileSync(sums, 'original manifest\n');
+  assert.throws(check, /Candidate SHA256SUMS mismatch/);
+  assert.equal(readFileSync(sums, 'utf8'), 'original manifest\n');
+});
+
+test('API check rejects type and runtime drift in an installed package', t => {
+  const dir = fixture(t, ['package.json', ...['index', 'history', 'platform', 'serialization', 'bitsets']
+    .flatMap(name => ['js', 'd.ts'].map(ext => 'dist/' + name + '.' + ext)), 'npm/platforms.json']);
+  const check = () => execFileSync(process.execPath, ['scripts/check-api.mjs', '--package', dir], { stdio: 'pipe' });
+  check();
+  const types = join(dir, 'dist/index.d.ts');
+  const original = readFileSync(types, 'utf8');
+  writeFileSync(types, original.replace('type InstanceHandle = bigint', 'type InstanceHandle = number'));
+  assert.throws(check, /Public API changed/);
+  writeFileSync(types, original);
+  writeFileSync(join(dir, 'dist/index.js'), 'export const incompatible = true;');
+  assert.throws(check, /Public API changed/);
+});

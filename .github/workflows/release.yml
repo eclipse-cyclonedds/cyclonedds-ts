@@ -136,8 +136,36 @@ jobs:
           name: npm-release
           path: build/packages
 
-  publish:
+  candidate:
     needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --include=dev --omit=optional --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-release
+          path: build/packages
+      - name: Check archives, compile a consumer and soak the installed candidate
+        env:
+          SECONDS_TO_RUN: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && '3600' || '20' }}
+        run: |
+          set -o pipefail
+          npm run release:candidate -- --seconds "$SECONDS_TO_RUN" 2>&1 | tee build/candidate.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-validation
+          path: build/candidate.log
+
+  publish:
+    needs: candidate
     if: >-
       github.event_name == 'push' && github.ref_type == 'tag' &&
       github.event.repository.private == false && vars.NPM_PUBLISH == 'true'
@@ -159,9 +187,7 @@ jobs:
           name: npm-release
           path: build/packages
       - name: Verify the tested archives before publishing
-        run: |
-          (cd build/packages && sha256sum --strict -c SHA256SUMS)
-          npm run release:check
+        run: npm run release:check -- build/packages --verify
       - name: Publish companions then the main package using npm trusted publishing
         run: node scripts/publish.mjs
 
