@@ -147,7 +147,7 @@ The primary compiler interface is the same as the other Cyclone language mapping
 idlc -l ts -o generated HelloWorld.idl
 ```
 
-`idlc` loads `libcycloneddsidlts.so` on Linux, `libcycloneddsidlts.dylib` on macOS, or `cycloneddsidlts.dll` on Windows. This C backend links against `CycloneDDS::idl` and implements the compiler's `generate` and `generator_options` plugin entry points. Cyclone's frontend handles preprocessing, parsing, semantic checks, name resolution, annotations, and the AST. There is no separate JavaScript IDL parser and no intermediate C sample mapping.
+`idlc` loads `libcycloneddsidlts.so` on Linux, `libcycloneddsidlts.dylib` on macOS, or `cycloneddsidlts.dll` on Windows. This C backend links against `CycloneDDS::idl` and implements the compiler's `generate` and `generator_options` plugin entry points. Cyclone's frontend handles preprocessing, parsing, semantic checks, name resolution, annotations, and the AST. The optional `--lower-bitsets` launcher mode translates bitset declarations before native compilation.
 
 Install the plugin with CMake, then make its library directory discoverable to `idlc` (for example `LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` on macOS, or `PATH` on Windows):
 
@@ -175,7 +175,7 @@ idlc -l ts -f ts-runtime=@cyclonedds/ts -o generated HelloWorld.idl
 
 Set `CYCLONEDDS_IDLC` and `CYCLONEDDS_IDLTS_BACKEND` to explicit executable/library paths when needed, or set `CYCLONEDDS_IDLTS_CONFIG` to the configuration JSON from a custom build directory. Multi-configuration generators place it at `build/<configuration>/idlts-config.json`. The launcher's `--runtime <module>` translates to `idlc -f ts-runtime=<module>`.
 
-The backend emits `.ts` and `.mjs` mappings. TypeScript files contain types and typed serialization support; JavaScript projects can import the `.mjs` files directly. Compile generated `.ts` files alongside your sources. Module names are flattened with `_` for exported identifiers (`HelloWorld_Msg`, `HelloWorld_MsgType`); DDS type names remain scoped (`HelloWorld::Msg`). Included declarations are emitted into the same mapping, so it is self-contained. Constants can be used in bounds and expressions; exporting constants as TypeScript values is not implemented yet. Schema fingerprints are computed from the generated type name and schema by the runtime.
+The backend emits `.ts` and `.mjs` mappings. TypeScript files contain types and typed serialization support; JavaScript projects can import the `.mjs` files directly. Compile generated `.ts` files alongside your sources. Module names are flattened with `_` for exported identifiers (`HelloWorld_Msg`, `HelloWorld_MsgType`); DDS type names remain scoped (`HelloWorld::Msg`). Included declarations are emitted into the same mapping, so it is self-contained. The generated modules export resolved integer, floating-point, boolean, string and enum constants. Schema fingerprints are computed from the generated type name and schema by the runtime.
 
 The installed CMake package exposes the same generic driver integration used by the C++ mapping:
 
@@ -484,11 +484,13 @@ console.log(decoded.selection, decoded.measurement); // measurement is undefined
 
 ## Initial scope
 
-Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, enums, typedefs, unions, optional members, booleans, `char`, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
+Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, enums, typedefs, unions, optional members, booleans, `char`, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, bitmasks, inherited structs, recursive sequences and multidimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
 
 The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
 
-Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, exported constant values, struct inheritance, external members, wide characters/strings, recursive types, listeners/waitsets and loaned buffers. The binding requires a local mapping to decode samples. It does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C peers. Other DDS vendors remain unverified.
+[Advanced IDL mappings](docs/manual/idlts.rst) support sequence-based recursion up to 64 recursive references per path. Derived structs expose base members directly and retain inherited keys. Bitmasks expose named flags. For bitsets, run `npx idlts --lower-bitsets Packed.idl -o generated` and share the emitted `Packed.wire.idl` with other peers. This mode uses packed unsigned integers because the Cyclone 11.1 frontend cannot parse native bitsets.
+
+Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, external members, wide characters and strings, and loaned buffers. Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
 
 ## Verification
 

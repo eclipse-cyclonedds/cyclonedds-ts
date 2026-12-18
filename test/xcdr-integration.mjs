@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DomainParticipant } from '../dist/index.js';
-import { Mapping_UpdateType, Mapping_PacketType, Mapping_Mode, Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
+import { Advanced_KeyTreeType, Advanced_TreeType, Advanced_DerivedType, Advanced_Wide, Advanced_Options, Mapping_UpdateType, Mapping_PacketType, Mapping_Mode, Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
 const point = { tag: 7, serial: 0x0102030405060708n, amount: 1.25 };
 const plain = { ...point, numbers: [-1n, (1n << 63n) - 1n] };
 const app = { id: 42, text: 'TypeScript to C', point, labels: ['hi', 'ä'],
@@ -14,7 +14,13 @@ const packet = { selection: { discriminator: Mapping_Mode.Active, value: 'ready'
   measurement: 3.25, tail: 42 };
 const reply = { ...packet, selection: { discriminator: Mapping_Mode.Paused, value: [17, -9] }, measurement: 4.5 };
 const reading = { label: 'north', site: 'Hamburg', sensor: 3, temperature: 19.5 };
+const derived = { id: 33, flags: Advanced_Options.Enabled | Advanced_Options.Fast, history: [512, 1], wide: Advanced_Wide.High, grid: [[1, 2, 3], [4, 5, 6]] };
+const tree = id => ({ id: 1, children: [{ id, children: [] }] });
 const cases = [
+  ...[1, 2].flatMap(n => [
+    ['tree' + n, Advanced_TreeType, tree(2), tree(3), 'xcdr' + n],
+    ['derived' + n, Advanced_DerivedType, derived, { ...derived, flags: 1 }, 'xcdr' + n]
+  ]),
   ['mapping1', Mapping_PacketType, packet, reply, 'xcdr1'],
   ['mapping2', Mapping_PacketType, packet, reply],
   ['update', Mapping_UpdateType, { change: { discriminator: -1, value: Mapping_Mode.Active }, enabled: false },
@@ -84,3 +90,37 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
     } finally { participant.close(); peer.kill(); }
   });
 }
+
+test('inherited key drives registration, lookup and disposal', () => {
+  const p = new DomainParticipant();
+  try {
+    const topic = p.createTopic('DerivedKey_' + process.pid, Advanced_DerivedType);
+    const writer = topic.createWriter();
+    const reader = topic.createReader();
+    const key = { id: derived.id };
+    const handle = writer.registerInstance(key);
+    writer.write(derived);
+    assert.equal(reader.takeWithInfo()[0].info.instanceHandle, handle);
+    assert.equal(reader.lookupInstance(key), handle);
+    writer.dispose(key);
+    assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+    writer.unregisterInstance(handle);
+  } finally { p.close(); }
+});
+
+test('recursive keyed topic uses native instance handles for the root', () => {
+  const p = new DomainParticipant();
+  try {
+    const topic = p.createTopic('RecursiveKey_' + process.pid, Advanced_KeyTreeType);
+    const writer = topic.createWriter();
+    const reader = topic.createReader();
+    const handle = writer.registerInstance({ id: 1 });
+    writer.write(tree(2));
+    assert.deepEqual(reader.take(), [tree(2)]);
+    writer.write(tree(3));
+    assert.equal(reader.takeWithInfo()[0].info.instanceHandle, handle);
+    writer.dispose(handle);
+    assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+    writer.unregisterInstance(handle);
+  } finally { p.close(); }
+});

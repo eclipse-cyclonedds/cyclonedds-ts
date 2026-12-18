@@ -23,6 +23,21 @@ static bool mut_ok(const Xcdr_Mut *m) {
     m->small == -123 && m->required && m->future == 0 && app_ok(&m->app);
 }
 static bool check_and_update(const char *mode, void *sample) {
+  if (strncmp(mode, "derived", 7) == 0) {
+    Advanced_Derived *p = sample;
+    if (p->parent.id != 33 || p->flags != 513 || p->wide != (UINT64_C(1) << 63) ||
+        p->history._length != 2 || p->history._buffer[0] != 512 || p->history._buffer[1] != 1) return false;
+    if (p->grid[0][2] != 3 || p->grid[1][0] != 4 || p->grid[1][2] != 6) return false;
+    p->flags = 1;
+    return true;
+  }
+  if (strncmp(mode, "tree", 4) == 0) {
+    Advanced_Tree *p = sample;
+    if (p->id != 1 || p->children._length != 1 || p->children._buffer[0].id != 2 ||
+        p->children._buffer[0].children._length != 0) return false;
+    p->children._buffer[0].id = 3;
+    return true;
+  }
   if (strcmp(mode, "update") == 0) {
     Mapping_Update *p = sample;
     if (p->change._d != -1 || p->change._u.state != Mapping_Active || !p->enabled || *p->enabled || p->previous)
@@ -72,6 +87,8 @@ int main(int argc, char **argv) {
   const bool keyed = strcmp(mode, "keyed") == 0;
   dds_instance_handle_t received = DDS_HANDLE_NIL;
   const dds_topic_descriptor_t *desc = strcmp(mode, "update") == 0 ? &Mapping_Update_desc :
+    strncmp(mode, "derived", 7) == 0 ? &Advanced_Derived_desc :
+    strncmp(mode, "tree", 4) == 0 ? &Advanced_Tree_desc :
     strncmp(mode, "mapping", 7) == 0 ? &Mapping_Packet_desc :
     keyed ? &Devices_Reading_desc : strcmp(mode, "plain") == 0 ? &Xcdr_Plain_desc :
     strcmp(mode, "appendable") == 0 ? &Xcdr_App_desc : strcmp(mode, "mutable") == 0 ? &Xcdr_Mut_desc : &Xcdr_Nested_desc;
@@ -83,7 +100,7 @@ int main(int argc, char **argv) {
   dds_entity_t back = dds_create_topic(participant, desc, back_name, NULL, NULL);
   dds_qos_t *qos = dds_create_qos();
   dds_qset_reliability(qos, DDS_RELIABILITY_RELIABLE, DDS_MSECS(100));
-  dds_data_representation_id_t rep = strcmp(mode, "mapping1") == 0 ? DDS_DATA_REPRESENTATION_XCDR1 : DDS_DATA_REPRESENTATION_XCDR2;
+  dds_data_representation_id_t rep = strchr(mode, '1') ? DDS_DATA_REPRESENTATION_XCDR1 : DDS_DATA_REPRESENTATION_XCDR2;
   dds_qset_data_representation(qos, 1, &rep);
   dds_entity_t reader = dds_create_reader(participant, out, qos, NULL);
   dds_entity_t writer = dds_create_writer(participant, back, qos, NULL); dds_delete_qos(qos);

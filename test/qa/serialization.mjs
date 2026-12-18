@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseArgs } from 'node:util';
 import { HelloWorld_MsgType } from '../../examples/helloworld/generated/HelloWorld.mjs';
-import { Xcdr_PlainType, Xcdr_AppType, Devices_StatusType, Mapping_PacketType, Mapping_UpdateType }
+import { Advanced_DerivedType, Advanced_TreeType, Xcdr_PlainType, Xcdr_AppType, Devices_StatusType, Mapping_PacketType, Mapping_UpdateType }
   from '../../build/xcdr-generated/Xcdr.mjs';
 
 const { values } = parseArgs({ options: {
@@ -31,7 +31,12 @@ const flag = () => Boolean(random() & 1);
 const string = max => pick(['', 'α🌍', 'x'.repeat(length(max)), 'é'.repeat(length(max / 2))]);
 const point = () => ({ tag: random() & 255, serial: signed(), amount: real() });
 const mode = () => pick([0, 4, 5]);
+const tree = (depth = 0) => ({ id: int(), children: depth < 3 ? list(4, () => tree(depth + 1)) : [] });
+const flags = () => pick([0, 1, 512, 513]);
 const cases = [
+  [Advanced_TreeType, tree],
+  [Advanced_DerivedType, () => ({ id: int(), flags: flags(), history: list(4, flags),
+    wide: pick([0n, 1n, 1n << 63n, (1n << 63n) | 1n]), grid: [[int(), int(), int()], [int(), int(), int()]] })],
   [Xcdr_PlainType, () => ({ ...point(), numbers: list(8, signed) })],
   [Xcdr_AppType, () => ({ id: int(), text: string(64), point: point(), labels: list(8, () => string(32)),
     points: list(4, point), names: [string(16), string(16)] })],

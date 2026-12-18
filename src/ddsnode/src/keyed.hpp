@@ -26,17 +26,31 @@ inline dds_dynamic_type_kind_t typeKind(Napi::Object schema, const std::string &
     {"int16", DDS_DYNAMIC_INT16}, {"uint16", DDS_DYNAMIC_UINT16}, {"int32", DDS_DYNAMIC_INT32},
     {"uint32", DDS_DYNAMIC_UINT32}, {"int64", DDS_DYNAMIC_INT64}, {"uint64", DDS_DYNAMIC_UINT64},
     {"float32", DDS_DYNAMIC_FLOAT32}, {"float64", DDS_DYNAMIC_FLOAT64}, {"string", DDS_DYNAMIC_STRING8},
-    {"enum", DDS_DYNAMIC_ENUMERATION}, {"union", DDS_DYNAMIC_UNION},
+    {"bitmask", DDS_DYNAMIC_BITMASK}, {"enum", DDS_DYNAMIC_ENUMERATION}, {"union", DDS_DYNAMIC_UNION},
     {"array", DDS_DYNAMIC_ARRAY}, {"sequence", DDS_DYNAMIC_SEQUENCE}, {"struct", DDS_DYNAMIC_STRUCTURE}
   };
   if (kind == "uint8" && schema.Get("octet").ToBoolean().Value()) return DDS_DYNAMIC_BYTE;
   if (kind == "uint8" && schema.Get("char8").ToBoolean().Value()) return DDS_DYNAMIC_CHAR8;
   return kinds.at(kind);
 }
-inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, std::string name, unsigned depth) {
+// Parent definitions stay alive until their member types have been added.
+// A sequence can refer back to a type that is still under construction.
+struct Ancestor {
+  const std::string &name;
+  dds_dynamic_type_t *type;
+  const Ancestor *parent;
+};
+inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, std::string name,
+                                unsigned depth, const Ancestor *parents = nullptr) {
   if (depth > 128) throw std::invalid_argument("Excessive DDS type nesting");
   const auto kind = schema.Get("kind").As<Napi::String>().Utf8Value();
   dds_dynamic_type_descriptor_t desc{};
+  if (kind == "ref") {
+    const auto target = schema.Get("typeName").As<Napi::String>().Utf8Value();
+    for (auto *p = parents; p; p = p->parent)
+      if (p->name == target) return dds_dynamic_type_ref(p->type);
+    throw std::invalid_argument("Unknown recursive DDS type " + target);
+  }
   desc.kind = typeKind(schema, kind);
   if (depth && schema.Has("typeName")) name = schema.Get("typeName").As<Napi::String>().Utf8Value();
   desc.name = name.c_str();
@@ -45,7 +59,7 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
   if (bound) { desc.num_bounds = 1; desc.bounds = &bound; }
   if (kind == "array" || kind == "sequence") {
     desc.element_type.kind = DDS_DYNAMIC_TYPE_KIND_DEFINITION;
-    desc.element_type.type.type = build(participant, schema.Get("element").As<Napi::Object>(), name + "_element", depth + 1);
+    desc.element_type.type.type = build(participant, schema.Get("element").As<Napi::Object>(), name + "_element", depth + 1, parents);
   }
   if (kind == "union") {
     auto disc = schema.Get("discriminator").As<Napi::Object>();
@@ -59,12 +73,22 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
     }
   }
   DynamicType type(dds_dynamic_type_create(participant, desc));
-  if (kind == "struct" || kind == "union" || kind == "enum") {
+  if (kind == "struct" || kind == "union" || kind == "enum" || kind == "bitmask") {
     const auto ext = schema.Get("extensibility");
     if (ext.IsString()) {
       const auto mode = ext.As<Napi::String>().Utf8Value();
       check(dds_dynamic_type_set_extensibility(&type.value, mode == "mutable" ? DDS_DYNAMIC_TYPE_EXT_MUTABLE :
         mode == "appendable" ? DDS_DYNAMIC_TYPE_EXT_APPENDABLE : DDS_DYNAMIC_TYPE_EXT_FINAL));
+    }
+  }
+  if (kind == "bitmask") {
+    auto positions = schema.Get("positions").As<Napi::Object>();
+    auto names = positions.GetPropertyNames();
+    check(dds_dynamic_type_set_bit_bound(&type.value, schema.Get("bitBound").As<Napi::Number>().Uint32Value()));
+    for (uint32_t i = 0; i < names.Length(); ++i) {
+      auto field = names.Get(i).As<Napi::String>().Utf8Value();
+      auto pos = positions.Get(field).As<Napi::Number>().Uint32Value();
+      check(dds_dynamic_type_add_bitmask_field(&type.value, field.c_str(), static_cast<uint16_t>(pos)));
     }
   }
   if (kind == "enum") {
@@ -82,6 +106,7 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
   if (kind == "struct" || kind == "union") {
     if (kind == "union" && schema.Get("key").ToBoolean().Value())
       check(dds_dynamic_member_set_key(&type.value, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, true));
+    const Ancestor current{name, &type.value, parents};
     const auto fields = schema.Get(kind == "union" ? "cases" : "fields").As<Napi::Array>();
     for (uint32_t i = 0; i < fields.Length(); ++i) {
       auto field = fields.Get(i).As<Napi::Object>();
@@ -104,7 +129,7 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
         member.default_label = field.Get("default").ToBoolean().Value();
       }
       member.type.kind = DDS_DYNAMIC_TYPE_KIND_DEFINITION;
-      member.type.type.type = build(participant, field.Get("type").As<Napi::Object>(), name + "_" + memberName, depth + 1);
+      member.type.type.type = build(participant, field.Get("type").As<Napi::Object>(), name + "_" + memberName, depth + 1, &current);
       // add_member takes ownership of the child.
       check(dds_dynamic_type_add_member(&type.value, member));
       if (field.Get("optional").ToBoolean().Value()) check(dds_dynamic_member_set_optional(&type.value, member.id, true));

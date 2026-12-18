@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
 import type { DataRepresentation, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
 export * from './serialization.js';
+export * from './bitsets.js';
 
 /** Generated IDL type identity and the TypeScript-owned CDR mapping. */
 export interface TypeSupport<T, K extends Partial<T> = Partial<T>> {

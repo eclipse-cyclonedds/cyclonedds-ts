@@ -3,7 +3,7 @@ import { setImmediate as tick } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { DomainParticipant } from '../../dist/index.js';
 import { HelloWorld_MsgType } from '../../examples/helloworld/generated/HelloWorld.mjs';
-import { Devices_ReadingType } from '../../build/xcdr-generated/Xcdr.mjs';
+import { Devices_ReadingType, Advanced_KeyTreeType } from '../../build/xcdr-generated/Xcdr.mjs';
 
 const { values } = parseArgs({ options: {
   cycles: { type: 'string', default: '100' },
@@ -79,6 +79,13 @@ async function cycle(index) {
       w.unregisterInstance(handle);
       assert.equal(r.takeWithInfo()[0].info.instanceState, sensor % 2 ? 'disposed' : 'no-writers');
     }
+    const tree = p.createTopic('QA_Tree_' + process.pid, Advanced_KeyTreeType);
+    const treeReader = tree.createReader(qos), treeWriter = tree.createWriter(qos);
+    const root = { id: index, children: [{ id: index + 1, children: [] }] };
+    treeWriter.write(root);
+    assert.deepEqual(treeReader.take(), [root]);
+    treeWriter.dispose({ id: index });
+    assert.equal(treeReader.takeWithInfo()[0].info.instanceState, 'disposed');
     // Alternate explicit teardown with parent-owned teardown while work is pending.
     const waiting = ws.wait(10000);
     const stream = reader.samples().next();
