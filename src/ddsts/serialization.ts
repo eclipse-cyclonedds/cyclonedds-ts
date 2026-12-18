@@ -5,14 +5,14 @@ import type { TypeSupport } from './index.js';
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
-export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly mustUnderstand?: boolean }
+export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly mustUnderstand?: boolean }
 /** OMG XTypes schemas emitted from Cyclone's IDL AST. */
 export type Schema =
-  | { kind: 'boolean' | 'int8' | 'uint8' | 'int16' | 'uint16' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'float64' }
+  | { kind: 'boolean' | 'int8' | 'uint8' | 'int16' | 'uint16' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'float64'; octet?: boolean }
   | { kind: 'string'; bound?: number }
   | { kind: 'sequence'; element: Schema; bound?: number }
   | { kind: 'array'; element: Schema; length: number }
-  | { kind: 'struct'; extensibility?: Extensibility; representations?: readonly DataRepresentation[]; fields: readonly Field[] };
+  | { kind: 'struct'; typeName?: string; extensibility?: Extensibility; representations?: readonly DataRepresentation[]; fields: readonly Field[] };
 const MAX_SIZE = 16 * 1024 * 1024;
 const widths: Record<string, number> = { boolean: 1, int8: 1, uint8: 1, int16: 2, uint16: 2,
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
@@ -89,7 +89,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
     } else if (!c.reading) {
       for (const [index, f] of s.fields.entries()) {
         // LC=4 is valid for every supported field, including nested aggregates.
-        c.u32((f.mustUnderstand ? 0x80000000 : 0) + 0x40000000 + (f.id ?? index));
+        c.u32((f.mustUnderstand || f.key ? 0x80000000 : 0) + 0x40000000 + (f.id ?? index));
         const sizePosition = c.reserve(4, 4), start = c.offset;
         visit(f.type, c, (value as Record<string, unknown>)[f.name], `${path}.${f.name}`);
         c.put32(sizePosition, c.offset - start);
@@ -114,7 +114,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
         });
       }
       for (const f of s.fields) if (!Object.hasOwn(out, f.name)) {
-        if (f.mustUnderstand) fail(path, `missing must_understand member ${f.id ?? s.fields.indexOf(f)}`);
+        if (f.mustUnderstand || f.key) fail(path, `missing must_understand member ${f.id ?? s.fields.indexOf(f)}`);
         set(out, f.name, defaults(f.type));
       }
     }
@@ -217,7 +217,19 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
   const extensibility = schema.kind === 'struct' ? schema.extensibility ?? 'final' : 'final';
   const fingerprint = typeof identity === 'string' ? identity :
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
-  return Object.freeze({ typeName, fingerprint, representations: allowed, defaultRepresentation, extensibility,
+  const keyed = schema.kind === 'struct' && schema.fields.some(field => field.key);
+  return Object.freeze({ typeName, fingerprint, keyed,
+    getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
+    // Use a full sample with default payload for the native DDS key operations.
+    // Cyclone extracts the key and handles representation-specific key ordering.
+    serializeInstance(value: Partial<T>, representation: DataRepresentation): Buffer {
+      if (!keyed || schema.kind !== 'struct') throw new TypeError('Expected a keyed topic');
+      const sample = {};
+      for (const field of schema.fields) {
+        set(sample, field.name, field.key ? (value as Record<string, unknown>)[field.name] : defaults(field.type));
+      }
+      return this.serialize(sample as T, { representation });
+    }, representations: allowed, defaultRepresentation, extensibility,
     serialize(value: T, options: SerializationOptions = {}): Buffer {
       const representation = options.representation ?? defaultRepresentation;
       if (!allowed.includes(representation)) throw new TypeError(`Unsupported representation ${representation} for ${typeName}`);

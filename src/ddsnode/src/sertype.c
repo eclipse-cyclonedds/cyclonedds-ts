@@ -145,5 +145,5 @@ struct ddsi_sertype *ddsts_type_new(const char *name, const char *fingerprint, u
 }
 struct ddsi_serdata *ddsts_data_new(const struct ddsi_sertype *type, const void *bytes, size_t size) {
   ddsrt_iovec_t iov = { .iov_base = (void *)bytes, .iov_len = size };
-  return from_iov(type, SDK_DATA, 1, &iov, size);
+  return ddsi_serdata_from_ser_iov(type, SDK_DATA, 1, &iov, size);
 }

@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DomainParticipant } from '../dist/index.js';
+import { Devices_ReadingType, Devices_StatusType } from '../build/xcdr-generated/Xcdr.mjs';
+
+for (const [support, dataRepresentation, value, key, other] of [
+  ...['xcdr1', 'xcdr2'].map(rep => [Devices_ReadingType, rep,
+    { label: 'north', sensor: 3, site: 'Hamburg', temperature: 19.5 },
+    { sensor: 3, site: 'Hamburg' }, { sensor: 3, site: 'Berlin' }]),
+  [Devices_StatusType, 'xcdr2', { serial: 2n ** 63n, online: true }, { serial: 2n ** 63n }, { serial: 1n }]
+]) {
+  test(`keyed lifecycle: ${support.typeName} ${dataRepresentation}`, () => {
+    const participant = new DomainParticipant();
+    try {
+      const topic = participant.createTopic(`Devices_${process.pid}_${dataRepresentation}`, support);
+      const writer = topic.createWriter({ dataRepresentation, autodisposeUnregisteredInstances: false });
+      const reader = topic.createReader({ dataRepresentation });
+      assert.equal(writer.lookupInstance(key), undefined);
+      assert.throws(() => writer.registerInstance({}));
+      const handle = writer.registerInstance(key);
+      assert.equal(typeof handle, 'bigint');
+      assert.equal(writer.registerInstance(value), handle);
+      const second = writer.registerInstance(other);
+      assert.notEqual(handle, second);
+      assert.throws(() => writer.dispose(0n));
+      assert.throws(() => writer.unregisterInstance(1n << 64n));
+      writer.write(value);
+      writer.write({ ...value, ...other });
+      const samples = reader.takeWithInfo();
+      assert.equal(samples.length, 2);
+      assert.deepEqual(samples.find(s => s.info.instanceHandle === handle),
+        { data: value, info: { instanceHandle: handle, validData: true, instanceState: 'alive' } });
+      assert.equal(reader.lookupInstance(other), second);
+      writer.dispose(handle);
+      assert.deepEqual(reader.takeWithInfo(), [{ data: undefined,
+        info: { instanceHandle: handle, validData: false, instanceState: 'disposed' } }]);
+      writer.write(value);
+      assert.deepEqual(reader.take(), [value]);
+      writer.unregisterInstance(key);
+      assert.deepEqual(reader.takeWithInfo(), [{ data: undefined,
+        info: { instanceHandle: handle, validData: false, instanceState: 'no-writers' } }]);
+      assert.throws(() => writer.dispose(handle), /Unknown instance/);
+      writer.dispose(other);
+      assert.deepEqual(reader.take(), []);
+      writer.unregisterInstance(second);
+      participant.close();
+      assert.throws(() => writer.lookupInstance(key), /closed/);
+    } finally { participant.close(); }
+  });
+}
+
+test('implicit registration, writer-local handles and automatic disposal', () => {
+  const participant = new DomainParticipant();
+  try {
+    const topic = participant.createTopic(`Devices_Default_${process.pid}`, Devices_ReadingType);
+    const writer = topic.createWriter();
+    const another = topic.createWriter();
+    const reader = topic.createReader();
+    const key = { sensor: 3, site: 'HQ' };
+    writer.write({ ...key, temperature: 1, label: 'start' });
+    const handle = writer.lookupInstance(key);
+    assert.equal(typeof handle, 'bigint');
+    assert.equal(reader.takeWithInfo()[0].info.instanceHandle, handle);
+    assert.throws(() => another.dispose(handle), /Unknown instance/);
+    writer.unregisterInstance(handle);
+    assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+    assert.throws(() => topic.createReader({ autodisposeUnregisteredInstances: false }));
+    assert.throws(() => topic.createWriter({ autodisposeUnregisteredInstances: 1 }));
+  } finally { participant.close(); }
+});

@@ -23,6 +23,8 @@ test('real DDS serialized publish/take and cascading lifecycle', { timeout: 1500
     assert.throws(() => writer.write({ ...value, userID: 2 ** 32 }));
     assert.throws(() => topic.createWriter({ historyDepth: 0 }));
     assert.throws(() => reader.take(0));
+    assert.throws(() => writer.registerInstance(value), /keyed topic/);
+    assert.throws(() => reader.lookupInstance(value), /keyed topic/);
     const iterator = reader.samples({ signal: AbortSignal.abort() });
     assert.equal((await iterator.next()).done, true);
     // Closing a parent interrupts a long pending receive timer immediately.

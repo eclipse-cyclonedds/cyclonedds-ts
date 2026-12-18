@@ -81,8 +81,8 @@ static uint32_t supported_representations(const void *node, size_t depth) {
 static void emit_type(struct context *, ts_buffer_t *, const void *, const idl_declarator_t *, bool, size_t);
 static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_t *s, bool schema, size_t depth) {
   const uint32_t reps = supported_representations(s, 0);
-  if (s->inherit_spec || !idl_is_keyless(s, false) || !idl_is_keyless(s, true)) {
-    fail(ctx, s, "only unkeyed structs without inheritance are supported"); return;
+  if (s->inherit_spec || s->keylist) {
+    fail(ctx, s, "inheritance and #pragma keylist are unsupported; use @key"); return;
   }
   if (!reps) { fail(ctx, s, "type has no supported common representation (appendable/mutable require XCDR2)"); return; }
   if (!s->members) { fail(ctx, s, "empty structs are unsupported"); return; }
@@ -92,7 +92,9 @@ static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_
     if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR1) ts_append(out, "\"xcdr1\"");
     if (reps == (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2)) ts_append(out, ",");
     if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR2) ts_append(out, "\"xcdr2\"");
-    ts_append(out, "],\"fields\":[");
+    ts_append(out, "],\"typeName\":\"");
+    qualified(out, s, "::");
+    ts_append(out, "\",\"fields\":[");
   } else ts_append(out, "{ ");
   bool first = true;
   for (const idl_member_t *m = s->members; m; m = idl_next(m)) {
@@ -104,6 +106,7 @@ static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_
       first = false;
       if (schema) ts_append(out, "{\"name\":");
       ts_quote(out, idl_identifier(d));
+      if (schema && m->key.value) ts_append(out, ",\"key\":true");
       if (schema) ts_append(out, ",\"id\":%u,\"mustUnderstand\":%s,\"type\":", d->id.value, m->must_understand.value ? "true" : "false");
       else ts_append(out, ": ");
       emit_type(ctx, out, m->type_spec, d, schema, depth);
@@ -126,7 +129,8 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
   }
   const char *kind = primitive(node);
   if (kind) {
-    if (schema) ts_append(out, "{\"kind\":\"%s\"}", kind);
+    if (schema && idl_type(node) == IDL_OCTET) ts_append(out, "{\"kind\":\"uint8\",\"octet\":true}");
+    else if (schema) ts_append(out, "{\"kind\":\"%s\"}", kind);
     else ts_append(out, "%s", strcmp(kind, "boolean") == 0 ? "boolean" :
       (strcmp(kind, "int64") == 0 || strcmp(kind, "uint64") == 0) ? "bigint" : "number");
     return;
@@ -161,7 +165,7 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
   fail(ctx, node, "unsupported IDL type in TypeScript mapping");
 }
 static bool reserve_name(struct context *ctx, const void *node, const char *name) {
-  static const char *reserved[] = { "TypeSupport", "createTypeSupport", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "await" };
+  static const char *reserved[] = { "TypeSupport", "createTypeSupport", "Partial", "Pick", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "await" };
   for (size_t i = 0; i < sizeof(reserved) / sizeof(*reserved); i++)
     if (strcmp(name, reserved[i]) == 0) { fail(ctx, node, "generated TypeScript identifier is reserved"); return false; }
   for (size_t i = 0; i < ctx->count; i++)
@@ -187,7 +191,18 @@ static void declaration(struct context *ctx, const idl_struct_t *node) {
     if (!ctx->status) ctx->status = schema.status ? schema.status : type.status;
     goto done;
   }
-  ts_append(ctx->ts, "export type %s = %s;\nexport const %s: TypeSupport<%s> = createTypeSupport(", name.data, type.data, support.data, name.data);
+  ts_append(ctx->ts, "export type %s = %s;\nexport const %s: TypeSupport<%s", name.data, type.data, support.data, name.data);
+  bool first_key = true;
+  for (const idl_member_t *m = node->members; m; m = idl_next(m)) {
+    if (!m->key.value) continue;
+    for (const idl_declarator_t *d = m->declarators; d; d = idl_next(d)) {
+      if (first_key) ts_append(ctx->ts, ", Partial<%s> & Pick<%s, ", name.data, name.data);
+      else ts_append(ctx->ts, " | ");
+      ts_quote(ctx->ts, idl_identifier(d));
+      first_key = false;
+    }
+  }
+  ts_append(ctx->ts, first_key ? "> = createTypeSupport(" : ">> = createTypeSupport(");
   ts_quote(ctx->ts, full.data); ts_append(ctx->ts, ", %s);\n\n", schema.data);
   ts_append(ctx->js, "export const %s = createTypeSupport(", support.data);
   ts_quote(ctx->js, full.data); ts_append(ctx->js, ", %s);\n\n", schema.data);
@@ -200,7 +215,7 @@ static void definitions(struct context *ctx, const void *list, size_t depth) {
     if (idl_is_module(node)) definitions(ctx, ((const idl_module_t *)node)->definitions, depth + 1);
     else if (idl_is_struct(node)) declaration(ctx, node);
     // Constants are resolved by Cyclone's frontend (e.g. sequence and array bounds).
-    else if (!idl_is_const(node)) fail(ctx, node, "only modules, constants and unkeyed struct declarations are supported");
+    else if (!idl_is_const(node)) fail(ctx, node, "only modules, constants and struct declarations are supported");
   }
 }
 idl_retcode_t ts_generate_types(const idl_pstate_t *pstate, const char *runtime, ts_buffer_t *ts, ts_buffer_t *js) {

@@ -38,7 +38,7 @@ test('Cyclone preprocessing resolves includes, macro expressions and scoped cons
   assert.throws(() => Demo_MsgType.serialize({ ...value, values: [1, 2, 3, 4] }), /length/);
 }));
 test('frontend and backend reject unsupported or invalid IDL with source diagnostics', async () => fixture(async dir => {
-  const cases = ['struct X { @key long id; };', '@appendable @data_representation(XCDR1) struct X { long n; };',
+  const cases = ['@appendable @data_representation(XCDR1) struct X { long n; };',
     'struct X { @optional long n; };', 'struct X { @external string n; };',
     'union U switch(long) { case 0: long n; };', 'struct X { Missing x; };',
     'struct X { X recursive; };', 'struct X { long n; long n; };', 'struct X { sequence<long,0> x; };',
@@ -55,9 +55,22 @@ test('frontend and backend reject unsupported or invalid IDL with source diagnos
   }
 }));
 test('generated TypeScript compiles against runtime declarations', async () => fixture(async dir => {
-  await generate(dir, 'module Demo { struct Msg { long n; string text; long long serial; }; };', '../../dist/index.js');
+  await generate(dir, 'module Demo { struct Msg { @key long n; string text; @key long long serial; }; };', '../../dist/index.js');
+  await writeFile(join(dir, 'usage.ts'), `
+    import { DomainParticipant } from '../../dist/index.js';
+    import { Demo_MsgType } from './Demo.js';
+    const topic = new DomainParticipant().createTopic('Demo', Demo_MsgType);
+    const writer = topic.createWriter();
+    const handle: bigint = writer.registerInstance({ n: 1, serial: 2n });
+    writer.dispose(handle);
+    writer.unregisterInstance({ n: 1, serial: 2n, text: 'full value' });
+    // @ts-expect-error Both key fields are required.
+    writer.registerInstance({ n: 1 });
+    // @ts-expect-error Full payload is required for writes.
+    writer.write({ n: 1, serial: 2n });
+  `);
   execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--strict', '--noEmit', '--skipLibCheck', '--target', 'ES2022',
-    '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(dir, 'Demo.ts')], { stdio: 'pipe' });
+    '--module', 'NodeNext', '--moduleResolution', 'NodeNext', join(dir, 'usage.ts')], { stdio: 'pipe' });
 }));
 test('the standard idlc -l ts command loads the TypeScript backend', async () => fixture(async dir => {
   const input = join(dir, 'Demo.idl'); await writeFile(input, '@final struct Msg { long n; };');
@@ -90,4 +103,15 @@ test('Cyclone AST preserves extensibility, member IDs, autoid(hash), and must_un
   assert.equal(HashedType.defaultRepresentation, 'xcdr2');
   assert.deepEqual(OnlyV2Type.representations, ['xcdr2']);
   assert.deepEqual(ExplicitType.deserialize(ExplicitType.serialize({ nested: { value: 7 }, value: 4 })), { nested: { value: 7 }, value: 4 });
+}));
+test('key fields survive generation and payload defaults do not affect instance operations', async () => fixture(async dir => {
+  const { ts } = await generate(dir, 'struct Device { @key long id; string label; @key string<8> site; };');
+  assert.match(ts, /"key":true/);
+  const { DeviceType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.equal(DeviceType.keyed, true);
+  const key = { id: 7, site: 'north' };
+  const instance = DeviceType.serializeInstance({ ...key, label: 'ignored' }, 'xcdr1');
+  assert.deepEqual(DeviceType.deserialize(instance), { ...key, label: '' });
+  assert.throws(() => DeviceType.serializeInstance({ id: 7 }, 'xcdr1'));
+  assert.throws(() => DeviceType.serializeInstance({ ...key, site: 'too long!' }, 'xcdr1'));
 }));

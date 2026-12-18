@@ -1,10 +1,13 @@
 import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
-import type { DataRepresentation, Extensibility, SerializationOptions } from './serialization.js';
+import type { DataRepresentation, Extensibility, Schema, SerializationOptions } from './serialization.js';
 export * from './serialization.js';
 
 /** Generated IDL type identity and the TypeScript-owned CDR mapping. */
-export interface TypeSupport<T> {
+export interface TypeSupport<T, K extends Partial<T> = Partial<T>> {
+  readonly keyed?: boolean;
+  getKeyedSchema?(): Schema | undefined;
+  serializeInstance?(value: K, representation: DataRepresentation): Buffer;
   readonly typeName: string;
   readonly fingerprint: string;
   readonly representations: readonly DataRepresentation[];
@@ -13,7 +16,16 @@ export interface TypeSupport<T> {
   serialize(value: T, options?: SerializationOptions): Buffer;
   deserialize(data: Uint8Array): T;
 }
+export type InstanceHandle = bigint;
+export interface SampleInfo {
+  validData: boolean;
+  instanceHandle: InstanceHandle;
+  instanceState: 'alive' | 'disposed' | 'no-writers';
+}
+export interface Sample<T> { data: T | undefined; info: SampleInfo }
 export interface Qos {
+  /** Writer only. DDS defaults to disposing the instance on unregister. */
+  autodisposeUnregisteredInstances?: boolean;
   dataRepresentation?: DataRepresentation;
   reliability?: 'reliable' | 'best-effort';
   durability?: 'volatile' | 'transient-local';
@@ -21,11 +33,13 @@ export interface Qos {
 }
 interface Native {
   createParticipant(domain: number): number;
-  createTopic(participant: number, type: string, name: string, fingerprint: string, representations: number, extensibility: number): number;
+  createTopic(participant: number, type: string, name: string, fingerprint: string, representations: number, extensibility: number, schema?: Schema): number;
   createWriter(topic: number, qos: Qos): number;
   createReader(topic: number, qos: Qos): number;
   write(writer: number, value: Buffer): void;
   take(reader: number, maxSamples: number): Buffer[];
+  takeWithInfo(reader: number, maxSamples: number): Sample<Buffer>[];
+  instance(entity: number, operation: string, key: Buffer | bigint): bigint | undefined;
   close(entity: number): void;
 }
 const require = createRequire(import.meta.url);
@@ -37,7 +51,9 @@ function integer(value: number, min: number, max: number, name: string): void {
   if (!Number.isInteger(value) || value < min || value > max)
     throw new RangeError(`${name} must be an integer in [${min}, ${max}]`);
 }
-function checkQos(qos: Qos): void {
+function checkQos(qos: Qos, writer = false): void {
+  if (qos.autodisposeUnregisteredInstances !== undefined && (!writer || typeof qos.autodisposeUnregisteredInstances !== 'boolean'))
+    throw new TypeError('autodisposeUnregisteredInstances requires a boolean on a writer');
   if (qos.dataRepresentation !== undefined && !['xcdr1', 'xcdr2'].includes(qos.dataRepresentation)) throw new TypeError('Invalid data representation');
   if (qos.reliability !== undefined && !['reliable', 'best-effort'].includes(qos.reliability))
     throw new TypeError('Invalid reliability');
@@ -66,30 +82,57 @@ export class DomainParticipant extends Entity {
     const native = load();
     super(native, native.createParticipant(domainId));
   }
-  createTopic<T>(name: string, support: TypeSupport<T>): Topic<T> {
+  createTopic<T, K extends Partial<T> = Partial<T>>(name: string, support: TypeSupport<T, K>): Topic<T, K> {
     this.ensureOpen();
     if (!name || name.includes('\0')) throw new TypeError('Topic name must be nonempty without NUL');
+    const schema = support.getKeyedSchema?.();
+    if (support.keyed && !schema) throw new TypeError('Keyed topics require a schema');
     return new Topic(this.native, this.native.createTopic(this.handle, support.typeName, name, support.fingerprint,
       (support.representations.includes('xcdr1') ? 1 : 0) | (support.representations.includes('xcdr2') ? 4 : 0),
-      ['final', 'appendable', 'mutable'].indexOf(support.extensibility)), this, support);
+      ['final', 'appendable', 'mutable'].indexOf(support.extensibility), schema), this, support);
   }
 }
-export class Topic<T> extends Entity {
-  constructor(native: Native, handle: number, parent: Entity, readonly type: TypeSupport<T>) {
+export class Topic<T, K extends Partial<T> = Partial<T>> extends Entity {
+  constructor(native: Native, handle: number, parent: Entity, readonly type: TypeSupport<T, K>) {
     super(native, handle, parent);
   }
-  createWriter(qos: Qos = {}): DataWriter<T> {
-    this.ensureOpen(); checkQos(qos);
+  createWriter(qos: Qos = {}): DataWriter<T, K> {
+    this.ensureOpen(); checkQos(qos, true);
     return new DataWriter(this.native, this.native.createWriter(this.handle, qos), this, this.type, qos.dataRepresentation ?? this.type.defaultRepresentation);
   }
-  createReader(qos: Qos = {}): DataReader<T> {
+  createReader(qos: Qos = {}): DataReader<T, K> {
     this.ensureOpen(); checkQos(qos);
-    return new DataReader(this.native, this.native.createReader(this.handle, qos), this, this.type);
+    return new DataReader(this.native, this.native.createReader(this.handle, qos), this, this.type, qos.dataRepresentation);
   }
 }
-export class DataWriter<T> extends Entity {
-  constructor(native: Native, handle: number, parent: Entity, private readonly type: TypeSupport<T>, private readonly representation: DataRepresentation) {
+abstract class Endpoint<T, K extends Partial<T> = Partial<T>> extends Entity {
+  constructor(native: Native, handle: number, parent: Entity, protected readonly type: TypeSupport<T, K>,
+              protected readonly representation = type.defaultRepresentation) {
     super(native, handle, parent);
+  }
+  protected instance(operation: string, key: K | InstanceHandle): InstanceHandle | undefined {
+    this.ensureOpen();
+    if (!this.type.keyed || !this.type.serializeInstance) throw new TypeError('Expected a keyed topic');
+    if (typeof key === 'bigint') {
+      if (operation === 'register' || operation === 'lookup') throw new TypeError('Expected key fields');
+      if (key <= 0n || key > 0xffffffffffffffffn) throw new RangeError('Invalid instance handle');
+      return this.native.instance(this.handle, operation, key);
+    }
+    return this.native.instance(this.handle, operation, this.type.serializeInstance(key, this.representation));
+  }
+  lookupInstance(key: K): InstanceHandle | undefined {
+    return this.instance('lookup', key);
+  }
+}
+export class DataWriter<T, K extends Partial<T> = Partial<T>> extends Endpoint<T, K> {
+  registerInstance(key: K): InstanceHandle {
+    return this.instance('register', key)!;
+  }
+  dispose(key: K | InstanceHandle): void {
+    this.instance('dispose', key);
+  }
+  unregisterInstance(key: K | InstanceHandle): void {
+    this.instance('unregister', key);
   }
   write(value: T): void {
     this.ensureOpen();
@@ -97,16 +140,20 @@ export class DataWriter<T> extends Entity {
   }
 }
 export interface SamplesOptions { signal?: AbortSignal; pollIntervalMs?: number; maxSamples?: number }
-export class DataReader<T> extends Entity {
+export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T, K> {
   private readonly stopped = new AbortController();
   override close(): void {
     super.close();
     this.stopped.abort();
   }
-  constructor(native: Native, handle: number, parent: Entity, private readonly type: TypeSupport<T>) {
-    super(native, handle, parent);
+  /** Includes invalid-data notifications for instance state transitions. */
+  takeWithInfo(maxSamples = 32): Sample<T>[] {
+    this.ensureOpen(); integer(maxSamples, 1, 65536, 'maxSamples');
+    return this.native.takeWithInfo(this.handle, maxSamples).map(({ data, info }) => ({
+      data: data === undefined ? undefined : this.type.deserialize(data), info
+    }));
   }
-  /** Returns valid data only. Disposal and instance-state notifications are not exposed yet. */
+  /** Returns valid data only. Use takeWithInfo for lifecycle notifications. */
   take(maxSamples = 32): T[] {
     this.ensureOpen(); integer(maxSamples, 1, 65536, 'maxSamples');
     return this.native.take(this.handle, maxSamples).map(data => this.type.deserialize(data));

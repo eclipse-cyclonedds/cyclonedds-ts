@@ -16,10 +16,10 @@ IDL → Cyclone idlc frontend → C idlts backend → typed objects + serializat
                     ↓
 TypeScript object → TypeScript CDR codec → Buffer
                     ↓
-Node-API → custom ddsi_sertype / ddsi_serdata → Cyclone DDS C core → RTPS
+Node-API → Cyclone DDS sertype / serdata → Cyclone DDS C core → RTPS
 ```
 
-Reception reverses that path. The addon uses `dds_create_topic_sertype`, `dds_writecdr`, and `dds_takecdr`. Serialization belongs to this language binding. It does not use the C++ wrapper, `idlc`-generated C structs, or JSON as the wire format. The native glue is written in C and C++, links only against `CycloneDDS::ddsc`, and never calls JavaScript from a DDS thread.
+Reception reverses that path. The addon uses `dds_create_topic_sertype` for unkeyed topics and builds a native Cyclone DDS descriptor for keyed topics. Both paths use `dds_writecdr` and `dds_takecdr`. Serialization belongs to this language binding. It does not use the C++ wrapper, `idlc`-generated C structs, or JSON as the wire format. The native glue is written in C and C++, links only against `CycloneDDS::ddsc`, and never calls JavaScript from a DDS thread.
 
 ## Repository layout
 
@@ -238,6 +238,49 @@ npm start
 
 Start a second app instance or `npm run peer` to exchange DDS messages. See the example README for configuration, native binary packaging, and testing instructions.
 
+## Keyed topics and instance lifecycle
+
+Mark one or more fields with `@key`. Each distinct combination of key values identifies a DDS instance with its own history and lifecycle.
+
+```idl
+@final struct Reading {
+  @key unsigned long sensor;
+  @key string<32> site;
+  double temperature;
+};
+```
+
+Generate the mapping with `npx idlts Reading.idl -o generated`. Keyed topics require a Cyclone DDS build with type library support. The addon builds a dynamic type from the generated schema so the DDS core can extract keys, calculate key hashes and send lifecycle messages.
+
+```ts
+import { DomainParticipant } from '@cyclonedds/ts';
+import { ReadingType } from './generated/Reading.js';
+
+const participant = new DomainParticipant();
+try {
+  const topic = participant.createTopic('Readings', ReadingType);
+  const writer = topic.createWriter({ autodisposeUnregisteredInstances: false });
+  const reader = topic.createReader();
+  const key = { sensor: 3, site: 'Hamburg' };
+  const handle = writer.registerInstance(key);
+  writer.write({ ...key, temperature: 19.5 });
+  console.log(reader.takeWithInfo());
+
+  writer.dispose(handle);
+  console.log(reader.takeWithInfo());
+  writer.write({ ...key, temperature: 20 }); // Revives the instance.
+  writer.unregisterInstance(key);
+} finally {
+  participant.close();
+}
+```
+
+- A write implicitly registers its instance. Use `registerInstance(key)` to obtain a handle before writing. Readers and writers provide `lookupInstance(key)`, which returns a local `bigint` handle or `undefined` for an unknown key.
+- Pass all key fields or a full sample. The runtime validates key fields and ignores the remaining payload for lifecycle operations. For a struct-valued key supply the full nested value.
+- Both `dispose` and `unregisterInstance` accept key fields or a handle obtained through that writer's registration or lookup. Unregistering invalidates that writer's cached handle. Handles are local to DDS and should not be persisted or transmitted.
+- Writers dispose on unregister by default. Set `autodisposeUnregisteredInstances: false` to allow a live instance to transition to `no-writers` when its last writer unregisters.
+- `takeWithInfo()` returns `{ data, info }` entries. The info contains `instanceHandle`, `validData` and `instanceState` (`alive`, `disposed` or `no-writers`). State-only notifications have undefined data. DDS may report the current state on an unread payload. All take methods consume samples, so use `takeWithInfo()` consistently when tracking lifecycle events.
+
 ## XCDR2 and extensible types
 
 The generator preserves the IDL extensibility, member IDs (including `@id` and `@autoid(HASH)`), `@must_understand`, and allowed data representations resolved by Cyclone's frontend.
@@ -273,17 +316,17 @@ const reader = topic.createReader({ reliability: 'reliable' });
 
 Readers accept all representations supported by their type unless `dataRepresentation` restricts them to one. Writers select one representation, and `write()` uses the matching TypeScript serializer. Unsupported choices fail when the endpoint is created. For direct serialization, `TypeSupport.serialize(value, { representation: 'xcdr2', endianness: 'big' })` selects both explicitly; deserialization detects them from the encapsulation header.
 
-This covers the supported unkeyed struct and collection mappings. Optional members, unions, and automatic XTypes discovery/type validation remain outside the current implementation.
+Optional members and unions remain outside the current implementation.
 
 ## Initial scope
 
-Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable unkeyed structs, nested struct references, booleans, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
+Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, booleans, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
 
 The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
 
-Not yet implemented: keys and instance lifecycle operations, XCDR1 appendable/mutable encoding, enums/unions/typedefs, exported constant values, struct inheritance, optional/external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. Discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Peers requiring XTypes validation will need the future type-discovery implementation.
+Not yet implemented: `#pragma keylist`, XCDR1 appendable/mutable encoding, enums/unions/typedefs, exported constant values, struct inheritance, optional/external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. For unkeyed topics, discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Keyed topics use the native dynamic type API. Full XTypes interoperability across vendors remains unverified.
 
-This is an initial implementation, not a production-complete DDS API. Next steps are keyed instance support, generated XTypes metadata, broader IDL coverage, and native event-driven receive notifications.
+This is an initial implementation, not a production-complete DDS API. Next steps are generated XTypes metadata, broader IDL coverage, and native event-driven receive notifications.
 
 ## Verification
 
@@ -301,7 +344,7 @@ DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
   DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer" npm run test:integration
 ```
 
-Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` adds XCDR2 round trips for final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
+Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` adds XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
 
 ## Assemble npm releases
 
