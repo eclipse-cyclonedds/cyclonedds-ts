@@ -10,6 +10,7 @@ through their parent objects.
 
    core
    domain
+   discovery
    topic
    pub
    sub

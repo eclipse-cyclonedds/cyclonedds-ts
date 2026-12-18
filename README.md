@@ -278,6 +278,28 @@ npm start
 
 Start a second app instance or `npm run peer` to exchange DDS messages. See the example README for configuration, native binary packaging, and testing instructions.
 
+## Built-in discovery and explicit groups
+
+Use a [built-in reader](docs/manual/api/discovery.rst) to discover participants,
+topics, publications and subscriptions without subscribing to application data.
+
+```ts
+const publications = participant.createBuiltinReader('DCPSPublication');
+for (const peer of publications.read()) {
+  console.log(peer.topicName, peer.participantKey, peer.qos.partitions);
+}
+
+const publisher = participant.createPublisher({ partitions: ['plant/east'] });
+const subscriber = participant.createSubscriber({ partitions: ['plant/*'] });
+const writer = publisher.createWriter(topic);
+const reader = subscriber.createReader(topic);
+console.log(writer.publicationMatchedStatus(), reader.subscriptionMatchedStatus());
+```
+
+Discovery is asynchronous. Use a WaitSet or `publications.samples()` to
+observe later arrivals. See [group ownership](docs/manual/api/domain.rst),
+[QoS policies](docs/manual/api/core.rst) and [status getters](docs/manual/api/conditions.rst).
+
 ## XTypes discovery and compatibility
 
 Regenerate your IDL mappings to enable XTypes. With Cyclone DDS type library support, `idlts` embeds the compiler's serialized TypeInformation and TypeMapping in each generated struct and union type support. The mapping contains Minimal and Complete TypeObjects and their dependencies. Both keyed and unkeyed endpoints advertise the compiler's type identity. Cyclone handles type discovery and assignability checks. The TypeScript codec still handles the payload.
