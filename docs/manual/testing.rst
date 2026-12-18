@@ -20,7 +20,7 @@ C99 and C++17 compilers. Run the following in a fresh checkout. Set
    $ export DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer"
    $ npm run test:integration
 
-On Windows use Visual Studio 2022 with the C++ workload and tools for the
+On Windows use Visual Studio with the C++ workload and tools for the
 architecture of your Node.js process. The build helper uses npm's node-gyp
 to install the matching Node.js headers and import library. For offline use,
 set both ``NODE_INCLUDE_DIR`` and ``NODE_LIBRARY``. In PowerShell set the peer

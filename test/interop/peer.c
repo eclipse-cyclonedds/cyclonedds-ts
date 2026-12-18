@@ -20,6 +20,12 @@ int main(void) {
   if (out < 0 || back < 0 || reader < 0 || writer < 0) { dds_delete(p); return 2; }
   int result = 3;
   for (int i = 0; i < 180; i++) {
+    // Discovery is asynchronous in both directions. Never publish a volatile
+    // reply until the C writer knows about the TypeScript reader.
+    if (dds_get_matched_subscriptions(writer, NULL, 0) <= 0) {
+      dds_sleepfor(DDS_MSECS(50));
+      continue;
+    }
     void *sample = NULL; dds_sample_info_t info;
     dds_return_t n = dds_take(reader, &sample, &info, 1, 1);
     if (n < 0) break;
@@ -28,7 +34,7 @@ int main(void) {
       if (info.valid_data && m->userID == 42 && strcmp(m->message, "TypeScript to C") == 0 &&
           m->payload._length == 3 && m->payload._buffer[0] == 1 && m->payload._buffer[1] == 128 && m->payload._buffer[2] == 255) {
         strcpy(m->message, "C to TypeScript");
-        if (dds_write(writer, m) == DDS_RETCODE_OK) { dds_wait_for_acks(writer, DDS_SECS(2)); result = 0; }
+        if (dds_write(writer, m) == DDS_RETCODE_OK) { result = dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK ? 0 : 4; }
       }
       dds_return_loan(reader, &sample, n);
       if (result == 0) break;

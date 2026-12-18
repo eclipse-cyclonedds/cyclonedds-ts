@@ -53,10 +53,15 @@ test('C-generated peer interoperates with TypeScript-owned CDR over RTPS', { tim
     // The incoming callback runs on a Cyclone receive thread in this case.
     const stream = reader.samples({ signal });
     const pending = stream.next();
-    writer.write({ ...value, payload: Buffer.from(value.payload) });
-    const { value: received } = await pending;
-    await stream.return();
-    assert.deepEqual(received, { ...value, message: 'C to TypeScript' });
+    const send = () => writer.write({ ...value, payload: Buffer.from(value.payload) });
+    // Our local match can precede the remote reader's discovery of our writer.
+    // Retry this idempotent request while awaiting the single native notification.
+    const retry = setInterval(send, 200);
+    try {
+      send();
+      const { value: received } = await pending;
+      assert.deepEqual(received, { ...value, message: 'C to TypeScript' }, stderr || 'C peer reply timeout');
+    } finally { clearInterval(retry); await stream.return(); }
     assert.equal(await exit, 0, stderr);
   } finally { p.close(); peer.kill(); }
 });
