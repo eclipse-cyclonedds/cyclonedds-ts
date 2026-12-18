@@ -52,3 +52,10 @@ test('local release checkouts select core tags without CI environment variables'
     assert.throws(ref, /does not match wrapper version/);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('website manual tracks the shared package version', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+  const manual = JSON.parse(readFileSync(new URL('../docs/manual/variables.json', import.meta.url)));
+  assert.equal(manual.version, pkg.version);
+  assert.equal(manual.release, pkg.version);
+});

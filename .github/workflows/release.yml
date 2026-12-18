@@ -1,0 +1,94 @@
+name: Release checks
+on:
+  pull_request:
+  push:
+    branches: [master]
+    tags: ['[0-9]*', 'v[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  manual:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r docs/requirements.txt
+      - run: python -m sphinx -W --keep-going -n docs/manual build/docs/html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manual
+          path: build/docs/html
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, arch: x64, target: linux-x64-gnu, image: 'node:22-bookworm'}
+          - {runner: ubuntu-24.04-arm, arch: arm64, target: linux-arm64-gnu, image: 'node:22-bookworm'}
+          - {runner: macos-15, arch: arm64, target: darwin-arm64}
+          - {runner: macos-15, arch: x64, target: darwin-x64}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: apt-get update && apt-get install -y --no-install-recommends cmake patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          architecture: ${{ matrix.arch }}
+      - name: Fetch matching core and build
+        run: |
+          ref=$(node scripts/core-ref.mjs)
+          git clone --depth 1 --branch "$ref" https://github.com/eclipse-cyclonedds/cyclonedds.git build/source
+          npm ci --include=dev --omit=optional
+          npm run build:native -- build/source
+      - run: npm test
+      - name: Exercise DDS and C peers
+        run: |
+          export DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer"
+          export DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer"
+          npm run test:integration
+          npm run benchmark -- --json build/benchmark.json
+      - run: npm run package:platform -- --artifacts build/native-artifacts-Release.json --core-source build/source
+      - run: npm run test:package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-${{ matrix.target }}
+          path: build/benchmark.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: build/packages/cyclonedds-ts-${{ matrix.target }}-*.tgz
+          if-no-files-found: error
+      - if: matrix.target == 'linux-x64-gnu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: package-main
+          path: build/packages/cyclonedds-ts-[0-9]*.tgz
+          if-no-files-found: error
+
+  assemble:
+    needs: [manual, package]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: build/packages
+      - run: npm run release:check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-release
+          path: build/packages

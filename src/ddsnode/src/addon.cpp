@@ -7,12 +7,13 @@
 #include <stdexcept>
 #include <vector>
 #include "keyed.hpp"
+#include "notifications.hpp"
 #ifdef DDS_HAS_TYPELIB
 #include <dds/ddsi/ddsi_typelib.h>
 #endif
 
 namespace {
-enum class Kind { Participant, Topic, Writer, Reader };
+enum class Kind { Participant, Topic, Writer, Reader, ReadCondition, Guard, WaitSet };
 struct Entity {
   dds_entity_t handle;
   Kind kind;
@@ -119,6 +120,7 @@ void configureQos(dds_qos_t *qos, Napi::Object options, bool writer) {
 
 class Runtime : public Napi::ObjectWrap<Runtime> {
   std::map<uint32_t, Entity> entities;
+  std::map<uint32_t, std::unique_ptr<Notifications>> notifications;
   uint32_t next = 1;
   Entity &get(const Napi::Value &v, Kind kind) {
     auto it = entities.find(integer(v, 1, UINT32_MAX));
@@ -137,7 +139,9 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
     std::vector<uint32_t> children;
     for (const auto &entry : entities) if (entry.second.parent == id) children.push_back(entry.first);
     for (auto child : children) close(child);
-    check(dds_delete(it->second.handle)); entities.erase(it);
+    check(dds_delete(it->second.handle));
+    notifications.erase(id);
+    entities.erase(it);
   }
   template<typename F> Napi::Value guard(const Napi::CallbackInfo &info, F f) {
     try { return f(); }
@@ -284,13 +288,112 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       return info.Env().Undefined();
     });
   }
-  Napi::Value take(const Napi::CallbackInfo &info) { return receive(info, false); }
-  Napi::Value takeWithInfo(const Napi::CallbackInfo &info) { return receive(info, true); }
-  Napi::Value receive(const Napi::CallbackInfo &info, bool withInfo) {
+  Napi::Value condition(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto parent = integer(info[0], 1, UINT32_MAX);
+      const auto kind = text(info[1]);
+      if (kind == "read") {
+        const auto &r = get(info[0], Kind::Reader);
+        return add(info.Env(), {dds_create_readcondition(r.handle, integer(info[2], 1, DDS_ANY_STATE)),
+          Kind::ReadCondition, parent, r.participant, nullptr});
+      }
+      const auto &p = get(info[0], Kind::Participant);
+      if (kind == "guard")
+        return add(info.Env(), {dds_create_guardcondition(p.handle), Kind::Guard, parent, p.handle, nullptr});
+      if (kind != "waitset") throw std::invalid_argument("Invalid condition");
+      return add(info.Env(), {dds_create_waitset(p.handle), Kind::WaitSet, parent, p.handle, nullptr});
+    });
+  }
+  Napi::Value trigger(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      if (!info[1].IsUndefined()) {
+        if (e.kind != Kind::Guard) throw std::invalid_argument("Expected guard condition");
+        check(dds_set_guardcondition(e.handle, info[1].As<Napi::Boolean>().Value()));
+      }
+      const auto active = dds_triggered(e.handle);
+      check(active);
+      return Napi::Boolean::New(info.Env(), active != 0);
+    });
+  }
+  Napi::Value listen(const Napi::CallbackInfo &info) {
     return guard(info, [&]() -> Napi::Value {
-      auto r = get(info[0], Kind::Reader); auto max = integer(info[1], 1, 65536);
+      const auto id = integer(info[0], 1, UINT32_MAX);
+      const auto &e = entities.at(id);
+      if (e.kind != Kind::Reader && e.kind != Kind::Writer) throw std::invalid_argument("Expected endpoint");
+      const auto mask = integer(info[1], 0, UINT32_MAX);
+      if (!mask) {
+        check(dds_set_listener(e.handle, nullptr));
+        notifications.erase(id);
+      } else {
+        auto nextListener = std::make_unique<Notifications>(info.Env(), e.handle, info[2].As<Napi::Function>());
+        auto &slot = notifications[id];
+        check(nextListener->install(mask));
+        slot = std::move(nextListener);
+      }
+      return info.Env().Undefined();
+    });
+  }
+  Napi::Value status(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      const auto mask = integer(info[1], 0, UINT32_MAX);
+      const auto op = text(info[2]);
+      uint32_t bits = 0;
+      if (op == "enable") check(dds_set_status_mask(e.handle, mask));
+      else if (op == "take") check(dds_take_status(e.handle, &bits, mask));
+      else check(dds_read_status(e.handle, &bits, mask));
+      return Napi::Number::New(info.Env(), bits);
+    });
+  }
+  Napi::Value attach(const Napi::CallbackInfo &info) {
+    return guard(info, [&]() -> Napi::Value {
+      const auto &ws = get(info[0], Kind::WaitSet);
+      const auto id = integer(info[1], 1, UINT32_MAX);
+      const auto &e = entities.at(id);
+      if (ws.participant != e.participant) throw std::invalid_argument("Conditions must belong to the same participant");
+      if (info[2].As<Napi::Boolean>().Value()) check(dds_waitset_attach(ws.handle, e.handle, id));
+      else check(dds_waitset_detach(ws.handle, e.handle));
+      return info.Env().Undefined();
+    });
+  }
+  // The worker never touches the JS-owned entity map. Cyclone pins the handle
+  // during the wait and wakes blocked waiters when the waitset is deleted.
+  class WaitWorker : public Napi::AsyncWorker {
+    Napi::Promise::Deferred deferred;
+    dds_entity_t ws;
+    dds_duration_t timeout;
+  public:
+    WaitWorker(Napi::Env env, dds_entity_t ws, uint32_t ms)
+      : AsyncWorker(env), deferred(Napi::Promise::Deferred::New(env)), ws(ws), timeout(DDS_MSECS(ms)) {}
+    Napi::Promise promise() { return deferred.Promise(); }
+    void Execute() override {
+      const auto rc = dds_waitset_wait(ws, nullptr, 0, timeout);
+      if (rc < 0) SetError(dds_strretcode(rc));
+    }
+    void OnOK() override { deferred.Resolve(Env().Undefined()); }
+    void OnError(const Napi::Error &error) override { deferred.Reject(error.Value()); }
+  };
+  Napi::Value wait(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &ws = get(info[0], Kind::WaitSet);
+      auto worker = std::make_unique<WaitWorker>(info.Env(), ws.handle, integer(info[1], 1, 100));
+      auto promise = worker->promise();
+      worker->Queue();
+      worker.release();
+      return promise;
+    });
+  }
+  Napi::Value receive(const Napi::CallbackInfo &info) {
+    return guard(info, [&]() -> Napi::Value {
+      const auto &r = get(info[0], Kind::Reader);
+      const auto max = integer(info[1], 1, 65536);
+      const auto mask = integer(info[2], 1, DDS_ANY_STATE);
+      const bool take = info[3].As<Napi::Boolean>().Value();
+      const bool withInfo = info[4].As<Napi::Boolean>().Value();
       std::vector<ddsi_serdata *> data(max, nullptr); std::vector<dds_sample_info_t> meta(max);
-      const auto count = dds_takecdr(r.handle, data.data(), max, meta.data(), DDS_ANY_STATE); check(count);
+      const auto count = (take ? dds_takecdr : dds_readcdr)(r.handle, data.data(), max, meta.data(), mask);
+      check(count);
       struct Loans {
         std::vector<ddsi_serdata *> &data; int32_t count;
         ~Loans() { for (int32_t i = 0; i < count; ++i) if (data[i]) ddsi_serdata_unref(data[i]); }
@@ -308,6 +411,8 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
         if (withInfo) {
           auto sample = Napi::Object::New(info.Env());
           auto details = Napi::Object::New(info.Env());
+          details.Set("sampleState", m.sample_state == DDS_READ_SAMPLE_STATE ? "read" : "not-read");
+          details.Set("viewState", m.view_state == DDS_NEW_VIEW_STATE ? "new" : "not-new");
           details.Set("validData", m.valid_data);
           details.Set("instanceHandle", Napi::BigInt::New(info.Env(), static_cast<uint64_t>(m.instance_handle)));
           details.Set("instanceState", m.instance_state == DDS_ALIVE_INSTANCE_STATE ? "alive" :
@@ -421,8 +526,11 @@ public:
       InstanceMethod("incompatibleQosStatus", &Runtime::incompatibleQosStatus),
       InstanceMethod("matchedEndpoints", &Runtime::matchedEndpoints),
       InstanceMethod("matchedCount", &Runtime::matchedCount), InstanceMethod("assertLiveliness", &Runtime::assertLiveliness),
-      InstanceMethod("instance", &Runtime::instance), InstanceMethod("takeWithInfo", &Runtime::takeWithInfo),
-      InstanceMethod("write", &Runtime::write), InstanceMethod("take", &Runtime::take), InstanceMethod("close", &Runtime::dispose)
+      InstanceMethod("instance", &Runtime::instance), InstanceMethod("receive", &Runtime::receive),
+      InstanceMethod("condition", &Runtime::condition), InstanceMethod("trigger", &Runtime::trigger),
+      InstanceMethod("attach", &Runtime::attach), InstanceMethod("wait", &Runtime::wait),
+      InstanceMethod("status", &Runtime::status), InstanceMethod("listen", &Runtime::listen),
+      InstanceMethod("write", &Runtime::write), InstanceMethod("close", &Runtime::dispose)
     });
     return cls.New({});
   }

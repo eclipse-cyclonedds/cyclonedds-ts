@@ -55,15 +55,20 @@ test('frontend and backend reject unsupported or invalid IDL with source diagnos
   }
 }));
 test('generated TypeScript compiles against runtime declarations', async () => fixture(async dir => {
-  await generate(dir, 'module Demo { struct Msg { @key long n; string text; @key long long serial; }; };', '../../dist/index.js');
+  await generate(dir, 'module Demo { struct Msg { @key long n; string text; @key long long serial; sequence<octet> bytes; }; };', '../../dist/index.js');
   await writeFile(join(dir, 'usage.ts'), `
     import { DomainParticipant } from '../../dist/index.js';
     import { Demo_MsgType } from './Demo.js';
     const topic = new DomainParticipant().createTopic('Demo', Demo_MsgType);
     const writer = topic.createWriter();
+    const reader = topic.createReader();
+    reader.setListener({ dataAvailable: r => r.take() });
+    const filtered = topic.createContentFilteredTopic('active', s => s.n > 0);
+    filtered.createReader().createReadCondition({ sampleState: 'not-read' });
+    writer.write({ n: 1, text: '', serial: 2n, bytes: new Uint8Array([1, 2]) });
     const handle: bigint = writer.registerInstance({ n: 1, serial: 2n });
     writer.dispose(handle);
-    writer.unregisterInstance({ n: 1, serial: 2n, text: 'full value' });
+    writer.unregisterInstance({ n: 1, serial: 2n, text: 'full value', bytes: [] });
     // @ts-expect-error Both key fields are required.
     writer.registerInstance({ n: 1 });
     // @ts-expect-error Full payload is required for writes.

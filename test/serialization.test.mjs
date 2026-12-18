@@ -59,3 +59,34 @@ test('IDL member names cannot mutate decoded object prototypes', () => {
   assert.equal(Object.hasOwn(decoded, '__proto__'), true);
   assert.deepEqual(decoded, value);
 });
+
+test('octet fast path preserves byte order, bounds, offsets and buffer ownership', () => {
+  for (const kind of ['sequence', 'array']) {
+    const support = type(struct({ bytes: { kind, length: 3, bound: 3, element: { kind: 'uint8', octet: true } } }));
+    for (const representation of ['xcdr1', 'xcdr2']) for (const endianness of ['little', 'big']) {
+      const expected = { bytes: [0, 128, 255] };
+      const input = new Uint8Array([99, 0, 128, 255, 66]).subarray(1, 4);
+      const encoded = support.serialize({ bytes: input }, { representation, endianness });
+      input.fill(1);
+      assert.deepEqual(encoded, support.serialize(expected, { representation, endianness }));
+      assert.deepEqual(encoded, support.serialize({ bytes: Buffer.from(expected.bytes) }, { representation, endianness }));
+      const backing = new Uint8Array(encoded.length + 10);
+      backing.set(encoded, 5);
+      const result = support.deserialize(backing.subarray(5, 5 + encoded.length));
+      backing.fill(7);
+      assert.deepEqual(result, expected);
+      assert.throws(() => support.deserialize(encoded.subarray(0, -1)));
+    }
+    for (const bytes of [[0, 256, 1], [1, -1, 2], [1, , 2], [0, 1.2, 2], Buffer.alloc(4), new Uint16Array(3)])
+      assert.throws(() => support.serialize({ bytes }));
+  }
+});
+
+test('numeric views follow buffer growth and strings preserve valid Unicode', () => {
+  const support = type(struct({ n: { kind: 'float64' }, text: { kind: 'string' }, last: { kind: 'uint64' } }));
+  for (const text of ['\ufeffok', '𐀀'.repeat(4096), '', 'small']) {
+    const sample = { n: 1.5, text, last: 0x123456789abcn };
+    assert.deepEqual(support.deserialize(support.serialize(sample)), sample);
+  }
+  for (const text of ['a\ud800x', '\udfff', '\ud800\ud800']) assert.throws(() => type({ kind: 'string' }).serialize(text));
+});

@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+
+const directory = resolve(process.argv[2] ?? 'build/packages');
+const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url)));
+const platforms = JSON.parse(await readFile(new URL('../npm/platforms.json', import.meta.url)));
+const pins = Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version]));
+assert.deepEqual(pkg.optionalDependencies, pins);
+const archives = [pkg.name, ...Object.keys(pins)].map(name => name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+assert.deepEqual((await readdir(directory)).filter(f => f.endsWith('.tgz')).sort(), archives.sort(), 'Unexpected release archive set');
+
+const checksums = [];
+for (const filename of archives) {
+  const path = join(directory, filename);
+  const tar = (...args) => execFileSync('tar', args, { encoding: 'utf8' });
+  const files = new Set(tar('-tzf', path).trim().split('\n'));
+  const json = file => JSON.parse(tar('-xOzf', path, 'package/' + file));
+  const manifest = json('package.json');
+  assert.equal(manifest.version, pkg.version);
+  assert.equal(filename, manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+  const required = ['LICENSE'];
+  if (manifest.name === pkg.name) {
+    assert.deepEqual(manifest.optionalDependencies, pins);
+    assert.deepEqual(json('npm/platforms.json'), platforms);
+    required.push('dist/index.js', 'dist/index.d.ts', 'dist/platform.js', 'dist/serialization.js', 'dist/history.js', 'dist/history.d.ts', 'src/idlts/cli.mjs');
+  } else {
+    const meta = manifest.cyclonedds;
+    const target = platforms[meta.platform];
+    assert.equal(manifest.name, target.name);
+    assert.equal(meta.coreVersion, pkg.version);
+    assert.deepEqual(manifest.cpu, [target.cpu]);
+    assert.deepEqual(manifest.os, [target.os]);
+    assert.equal(manifest.libc, target.libc);
+    if (target.libc) assert.match(meta.glibcMinimum, /^\d+\.\d+$/);
+    required.push(meta.native, meta.idlc, meta.backend, 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md');
+    for (const lib of ['libddsc', 'libcycloneddsidl', 'libcycloneddsidlc']) {
+      assert.ok([...files].some(file => file.startsWith('package/lib/' + lib + '.')), filename + ' missing ' + lib);
+    }
+  }
+  for (const file of required) assert.ok(files.has('package/' + file), filename + ' missing ' + file);
+  checksums.push(createHash('sha256').update(await readFile(path)).digest('hex') + '  ' + filename);
+}
+await writeFile(join(directory, 'SHA256SUMS'), checksums.join('\n') + '\n');
+console.log(checksums.join('\n'));

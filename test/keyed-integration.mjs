@@ -32,16 +32,16 @@ for (const [support, dataRepresentation, value, key, other] of [
       const samples = reader.takeWithInfo();
       assert.equal(samples.length, 2);
       assert.deepEqual(samples.find(s => s.info.instanceHandle === handle),
-        { data: value, info: { instanceHandle: handle, validData: true, instanceState: 'alive' } });
+        { data: value, info: { sampleState: 'not-read', viewState: 'new', instanceHandle: handle, validData: true, instanceState: 'alive' } });
       assert.equal(reader.lookupInstance(other), second);
       writer.dispose(handle);
       assert.deepEqual(reader.takeWithInfo(), [{ data: undefined,
-        info: { instanceHandle: handle, validData: false, instanceState: 'disposed' } }]);
+        info: { sampleState: 'not-read', viewState: 'not-new', instanceHandle: handle, validData: false, instanceState: 'disposed' } }]);
       writer.write(value);
       assert.deepEqual(reader.take(), [value]);
       writer.unregisterInstance(key);
       assert.deepEqual(reader.takeWithInfo(), [{ data: undefined,
-        info: { instanceHandle: handle, validData: false, instanceState: 'no-writers' } }]);
+        info: { sampleState: 'not-read', viewState: 'not-new', instanceHandle: handle, validData: false, instanceState: 'no-writers' } }]);
       assert.throws(() => writer.dispose(handle), /Unknown instance/);
       writer.dispose(other);
       assert.deepEqual(reader.take(), []);

@@ -22,6 +22,7 @@ export type Schema =
   | { kind: 'sequence'; element: Schema; bound?: number }
   | { kind: 'array'; element: Schema; length: number }
   | { kind: 'struct'; typeName?: string; extensibility?: Extensibility; representations?: readonly DataRepresentation[]; fields: readonly Field[] };
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_SIZE = 16 * 1024 * 1024;
 const widths: Record<string, number> = { boolean: 1, int8: 1, uint8: 1, int16: 2, uint16: 2,
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
@@ -29,6 +30,10 @@ class Stream {
   offset = 4;
   origin = 4;
   limit: number;
+  private numeric: DataView | undefined;
+  get view(): DataView {
+    return this.numeric ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
+  }
   constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean) {
     this.limit = reading ? data.length : MAX_SIZE;
   }
@@ -40,13 +45,13 @@ class Stream {
       throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 16 MiB');
     if (end > this.data.length) {
       const grown = Buffer.alloc(Math.min(MAX_SIZE, Math.max(end, this.data.length * 2)));
-      this.data.copy(grown); this.data = grown;
+      this.data.copy(grown, 0, 0, this.offset); this.data = grown; this.numeric = undefined;
     }
     this.offset = end; return offset;
   }
   u16(value?: number): number {
     const p = this.reserve(2, 2);
-    const view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
+    const view = this.view;
     if (this.reading) return view.getUint16(p, this.little);
     view.setUint16(p, value!, this.little);
     return value!;
@@ -177,7 +182,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
           continue;
         }
         const v = f.optional ? optional(f, f.id ?? index, c, input, name) : visit(f.type, c, input, name);
-        if (v !== undefined) set(out, f.name, v);
+        if (c.reading && v !== undefined) set(out, f.name, v);
       }
     } else if (!c.reading) {
       for (const [index, f] of s.fields.entries()) {
@@ -234,31 +239,57 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
       if (c.data[p + n - 1] !== 0) fail(path, 'string is not terminated');
       const bytes = c.data.subarray(p, p + n - 1);
       if (bytes.includes(0)) fail(path, 'embedded NUL');
-      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      return decoder.decode(bytes);
     }
     if (typeof value !== 'string' || value.includes('\0')) fail(path, 'expected string without NUL');
-    if (new TextDecoder().decode(Buffer.from(value, 'utf8')) !== value) fail(path, 'invalid Unicode');
-    const bytes = Buffer.from(value, 'utf8');
-    if (s.bound !== undefined && bytes.length > s.bound) fail(path, 'string bound exceeded');
-    c.u32(bytes.length + 1); const p = c.reserve(bytes.length + 1); bytes.copy(c.data, p); c.data[p + bytes.length] = 0;
+    // In Unicode mode a matched surrogate is necessarily unpaired.
+    if (/[\uD800-\uDFFF]/u.test(value)) fail(path, 'invalid Unicode');
+    const size = Buffer.byteLength(value, 'utf8');
+    if (s.bound !== undefined && size > s.bound) fail(path, 'string bound exceeded');
+    c.u32(size + 1);
+    const start = c.reserve(size + 1);
+    c.data.write(value, start, size, 'utf8');
+    c.data[start + size] = 0;
     return value;
   }
   if (s.kind === 'sequence' || s.kind === 'array') {
     const collection = () => {
-      if (!c.reading && !Array.isArray(value)) fail(path, 'expected array');
+      const octets = s.element.kind === 'uint8' && s.element.octet;
+      if (!c.reading && !Array.isArray(value) && !(octets && value instanceof Uint8Array)) fail(path, 'expected array');
       const n = c.reading ? (s.kind === 'sequence' ? c.u32() : s.length) : (value as unknown[]).length;
       if (n > 1_000_000 || (s.kind === 'sequence' && s.bound !== undefined && n > s.bound) ||
           (s.kind === 'array' && n !== s.length)) fail(path, 'invalid collection length');
       if (!c.reading && s.kind === 'sequence') c.u32(n);
-      const out = [];
-      for (let i = 0; i < n; i++) out.push(visit(s.element, c, c.reading ? undefined : (value as unknown[])[i], `${path}[${i}]`));
+      if (octets) {
+        const start = c.reserve(n);
+        if (!c.reading && value instanceof Uint8Array) {
+          c.data.set(value, start);
+          return value;
+        }
+        if (c.reading) {
+          const bytes = new Array<number>(n);
+          for (let i = 0; i < n; i++) bytes[i] = c.data[start + i]!;
+          return bytes;
+        }
+        for (let i = 0; i < n; i++) {
+          const byte = (value as number[])[i]!;
+          if (!Number.isInteger(byte) || byte < 0 || byte > 255) fail(`${path}[${i}]`, 'integer out of range');
+          c.data[start + i] = byte;
+        }
+        return value;
+      }
+      const out = c.reading ? new Array<unknown>(n) : undefined;
+      for (let i = 0; i < n; i++) {
+        const item = visit(s.element, c, c.reading ? undefined : (value as unknown[])[i], `${path}[${i}]`);
+        if (out) out[i] = item;
+      }
       return out;
     };
     return c.version === 2 && !widths[s.element.kind] ? delimited(c, collection) : collection();
   }
   const width = widths[s.kind]!;
   const p = c.reserve(width, width);
-  const view = new DataView(c.data.buffer, c.data.byteOffset, c.data.byteLength);
+  const view = c.view;
   if (s.kind === 'boolean') {
     if (c.reading) { const v = c.data[p]; if (v !== 0 && v !== 1) fail(path, 'invalid boolean'); return v === 1; }
     if (typeof value !== 'boolean') fail(path, 'expected boolean');
@@ -341,6 +372,8 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
   const fingerprint = typeof identity === 'string' ? identity :
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
   const keyed = schema.kind === 'union' ? !!schema.key : schema.kind === 'struct' && schema.fields.some(field => field.key);
+  // Reuse a bounded size hint, never a buffer retained by the application.
+  let capacity = 256;
   return Object.freeze({ typeName, fingerprint, keyed, ...(metadata && { xtypes: metadata }),
     getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
     // Use a full sample with default payload for the native DDS key operations.
@@ -364,10 +397,11 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       if (!allowed.includes(representation)) throw new TypeError(`Unsupported representation ${representation} for ${typeName}`);
       if (options.endianness !== undefined && !['little', 'big'].includes(options.endianness)) throw new TypeError('Invalid endianness');
       const little = options.endianness !== 'big';
-      const stream = new Stream(Buffer.alloc(256), false, representation === 'xcdr1' ? 1 : 2, little);
+      const stream = new Stream(Buffer.alloc(capacity), false, representation === 'xcdr1' ? 1 : 2, little);
       stream.data[1] = encoding(schema, representation) + (little ? 1 : 0);
       visit(schema, stream, value, typeName);
-      return Buffer.from(stream.data.subarray(0, stream.offset));
+      capacity = Math.min(65536, Math.max(256, stream.offset));
+      return stream.data.subarray(0, stream.offset);
     },
     deserialize(data: Uint8Array): T {
       if (data.byteLength < 4 || data.byteLength > MAX_SIZE || data[0] !== 0)
@@ -376,7 +410,9 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       const representation = format === 0 ? 'xcdr1' : 'xcdr2';
       if (!allowed.includes(representation) || format !== encoding(schema, representation)) throw new TypeError('Unexpected CDR encoding for type');
       if (data[2] !== 0 || (data[3]! & ~3) !== 0) throw new TypeError('Unsupported CDR encapsulation options');
-      const stream = new Stream(Buffer.from(data), true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1);
+      // Only borrow the input during this synchronous call. Decoded values own their data.
+      const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1);
       // RTPS encapsulation options can explicitly identify trailing padding.
       stream.limit -= data[3]! & 3;
       if (stream.limit < 4) throw new TypeError('Invalid CDR encapsulation padding');

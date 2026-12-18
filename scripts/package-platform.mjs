@@ -97,7 +97,6 @@ for (const file of files) {
   }
 }
 await copyFile(join(root, 'LICENSE'), join(output, 'LICENSE'));
-await copyFile(join(root, 'LICENSE'), join(output, 'LICENSE'));
 await copyFile(join(source, 'LICENSE'), join(output, 'licenses/CycloneDDS-LICENSE'));
 await copyFile(join(source, 'NOTICE.md'), join(output, 'licenses/CycloneDDS-NOTICE.md'));
 const metadata = {
