@@ -6,3 +6,4 @@ How-to guides
 
    howtos/matching
    howtos/instances
+   howtos/diagnostics

@@ -1,5 +1,6 @@
 #include <napi.h>
 #include <dds/dds.h>
+#include <dds/ddsc/dds_psmx.h>
 #include "sertype.h"
 #include <cmath>
 #include <map>
@@ -88,6 +89,15 @@ auto makeQos(Napi::Object options) {
 }
 
 void configureQos(dds_qos_t *qos, Napi::Object options, bool writer) {
+  if (auto v = options.Get("psmxInstances"); !v.IsUndefined()) {
+    auto list = v.As<Napi::Array>();
+    if (list.Length() > DDS_MAX_PSMX_INSTANCES) throw std::invalid_argument("Too many PSMX instances");
+    std::vector<std::string> names;
+    std::vector<const char *> pointers;
+    for (uint32_t i = 0; i < list.Length(); ++i) names.push_back(text(list.Get(i)));
+    for (const auto &name : names) pointers.push_back(name.c_str());
+    dds_qset_psmx_instances(qos, static_cast<uint32_t>(names.size()), pointers.data());
+  }
   auto reliability = options.Get("reliability");
   if (!reliability.IsUndefined()) {
     const auto r = text(reliability);
@@ -283,6 +293,10 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       auto h = writer ? dds_create_writer(owner, t.handle, qos.get(), nullptr)
                       : dds_create_reader(owner, t.handle, qos.get(), nullptr);
       check(h);
+      if (options.Get("requireSharedMemory").ToBoolean().Value() && !dds_is_shared_memory_available(h)) {
+        dds_delete(h);
+        throw std::runtime_error("Shared memory unavailable for this DDS endpoint");
+      }
       const ddsi_sertype *endpointType = nullptr;
       auto rc = dds_get_entity_sertype(h, &endpointType);
       if (rc < 0) { dds_delete(h); check(rc); }
@@ -301,11 +315,78 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
         throw std::invalid_argument("CDR encoding does not match writer QoS");
       auto *sample = serialized(w, bytes);
       if (!sample) throw std::invalid_argument("Invalid or oversized CDR sample");
-      // Keep one reference locally: writecdr consumes its own reference on the valid writer path.
-      ddsi_serdata_ref(sample);
-      const auto rc = dds_writecdr(w.handle, sample);
-      ddsi_serdata_unref(sample);
-      check(rc); return info.Env().Undefined();
+      // This runtime owns the live writer and installs no native topic
+      // filters. On this path writecdr consumes the single reference.
+      check(dds_writecdr(w.handle, sample));
+      return info.Env().Undefined();
+    });
+  }
+  Napi::Value sharedMemory(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      return Napi::Boolean::New(info.Env(), dds_is_shared_memory_available(e.handle));
+    });
+  }
+  struct SampleOwner : std::enable_shared_from_this<SampleOwner> {
+    ddsi_serdata *data = nullptr;
+    void release() {
+      if (data) ddsi_serdata_unref(data);
+      data = nullptr;
+    }
+    ~SampleOwner() { release(); }
+  };
+  inline static constexpr napi_type_tag readerLoanTag{0x9761740b3dd745eaULL, 0x8beef5b5e2346690ULL};
+  Napi::Value writeLoaned(const Napi::CallbackInfo &info) {
+    return guard(info, [&]() -> Napi::Value {
+      const auto &writer = get(info[0], Kind::Writer);
+      if (writer.keyed) throw std::invalid_argument("Direct CDR writes require an unkeyed writer");
+      const auto capacity = integer(info[1], 4, 16u * 1024u * 1024u);
+      auto owner = std::make_shared<SampleOwner>();
+      owner->data = ddsts_reserve(writer.type, capacity);
+      if (!owner->data) throw std::bad_alloc();
+      auto *ptr = ddsts_exclusive_bytes(owner->data);
+      if (!ptr) throw std::runtime_error("Cannot borrow writer buffer");
+      auto buffer = Napi::ArrayBuffer::New(info.Env(), ptr, capacity,
+        [owner](Napi::Env, void *) { /* Keeps abandoned buffers alive until GC. */ });
+      uint32_t size;
+      try {
+        size = integer(info[2].As<Napi::Function>().Call({buffer}), 4, capacity);
+      } catch (...) {
+        if (!buffer.IsDetached()) {
+          buffer.Detach();
+          owner->release();
+        }
+        throw;
+      }
+      if (buffer.IsDetached()) throw std::runtime_error("Writer loan was detached during serialization");
+      buffer.Detach();
+      // A user getter may close the participant during serialization.
+      const auto &live = get(info[0], Kind::Writer);
+      if (!ddsts_commit_size(owner->data, size) || ((ptr[1] < 2 ? 1u : 2u) != live.representation))
+        throw std::invalid_argument("Invalid CDR writer loan");
+      auto *sample = owner->data;
+      owner->data = nullptr;
+      check(dds_writecdr(live.handle, sample));
+      return info.Env().Undefined();
+    });
+  }
+  Napi::Value release(const Napi::CallbackInfo &info) {
+    return guard(info, [&]() -> Napi::Value {
+      auto buffer = info[0].As<Napi::ArrayBuffer>();
+      if (!buffer.IsDetached()) {
+        // The backing store holds the owner while attached. Keep it alive
+        // across detach even if Node runs the finalizer synchronously.
+        std::shared_ptr<SampleOwner> owner;
+        if (buffer.CheckTypeTag(&readerLoanTag)) {
+          void *wrapped = nullptr;
+          if (napi_unwrap(info.Env(), buffer, &wrapped) != napi_ok || !wrapped)
+            throw std::runtime_error("Invalid reader loan");
+          owner = static_cast<SampleOwner *>(wrapped)->shared_from_this();
+        }
+        buffer.Detach();
+        if (owner) owner->release();
+      }
+      return info.Env().Undefined();
     });
   }
   static ddsi_serdata *serialized(const Entity &entity, Napi::Buffer<uint8_t> bytes) {
@@ -537,14 +618,21 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       const auto mask = integer(info[2], 1, DDS_ANY_STATE);
       const bool take = info[3].As<Napi::Boolean>().Value();
       const bool withInfo = info[4].As<Napi::Boolean>().Value();
-      std::vector<ddsi_serdata *> data(max, nullptr); std::vector<dds_sample_info_t> meta(max);
-      const auto count = (take ? dds_takecdr : dds_readcdr)(r.handle, data.data(), max, meta.data(), mask);
+      const bool loan = info.Length() > 5 && info[5].As<Napi::Boolean>().Value();
+      const bool single = info.Length() > 6 && info[6].As<Napi::Boolean>().Value() && max == 1;
+      ddsi_serdata *one = nullptr;
+      dds_sample_info_t details;
+      std::vector<ddsi_serdata *> batch(max == 1 ? 0 : max);
+      std::vector<dds_sample_info_t> metadata(max == 1 ? 0 : max);
+      auto data = max == 1 ? &one : batch.data();
+      auto meta = max == 1 ? &details : metadata.data();
+      const auto count = (take ? dds_takecdr : dds_readcdr)(r.handle, data, max, meta, mask);
       check(count);
       struct Loans {
-        std::vector<ddsi_serdata *> &data; int32_t count;
+        ddsi_serdata **data; int32_t count;
         ~Loans() { for (int32_t i = 0; i < count; ++i) if (data[i]) ddsi_serdata_unref(data[i]); }
       } loans{data, count};
-      auto result = Napi::Array::New(info.Env()); uint32_t index = 0;
+      auto result = single ? Napi::Array() : Napi::Array::New(info.Env()); uint32_t index = 0;
       for (int32_t i = 0; i < count; i++) {
         const auto &m = meta[i];
         if (r.keyed && r.representation == 2 && data[i]) {
@@ -557,17 +645,46 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
           } else if (it != range.second) r.observed.erase(it);
         }
         Napi::Value value = info.Env().Undefined();
+        const bool viaPsmx = loan && data[i] && ddsts_received_via_psmx(data[i]);
+        bool direct = false;
         if (m.valid_data && data[i]) {
-          auto size = ddsi_serdata_size(data[i]);
-          auto bytes = Napi::Buffer<uint8_t>::New(info.Env(), size);
-          ddsi_serdata_to_ser(data[i], 0, size, bytes.Data());
-          value = bytes;
+          const auto size = ddsi_serdata_size(data[i]);
+          if (loan) {
+            auto *ptr = take && !r.keyed ? ddsts_exclusive_bytes(data[i]) : nullptr;
+            if (ptr) {
+              auto owner = std::make_shared<SampleOwner>();
+              auto buffer = Napi::ArrayBuffer::New(info.Env(), ptr, size,
+                [owner](Napi::Env, void *) {});
+              owner->data = data[i];
+              data[i] = nullptr;
+              buffer.TypeTag(&readerLoanTag);
+              if (napi_wrap(info.Env(), buffer, owner.get(), nullptr, nullptr, nullptr) != napi_ok)
+                throw std::runtime_error("Cannot attach reader loan");
+              value = buffer;
+              direct = true;
+            } else {
+              auto bytes = Napi::ArrayBuffer::New(info.Env(), size);
+              ddsi_serdata_to_ser(data[i], 0, size, bytes.Data());
+              value = bytes;
+            }
+          } else {
+            auto bytes = Napi::Buffer<uint8_t>::New(info.Env(), size);
+            ddsi_serdata_to_ser(data[i], 0, size, bytes.Data());
+            value = bytes;
+          }
         } else if (!withInfo) continue;
         if (withInfo) {
-          value = sampleWithInfo(info.Env(), m, value);
+          auto sample = sampleWithInfo(info.Env(), m, value);
+          if (loan) {
+            sample.Set("zeroCopy", direct);
+            sample.Set("viaPsmx", viaPsmx);
+          }
+          value = sample;
         }
+        if (single) return value;
         result.Set(index++, value);
       }
+      if (single) return info.Env().Undefined();
       return result;
     });
   }
@@ -677,6 +794,8 @@ public:
       InstanceMethod("condition", &Runtime::condition), InstanceMethod("trigger", &Runtime::trigger),
       InstanceMethod("attach", &Runtime::attach), InstanceMethod("wait", &Runtime::wait),
       InstanceMethod("status", &Runtime::status), InstanceMethod("listen", &Runtime::listen),
+      InstanceMethod("sharedMemory", &Runtime::sharedMemory), InstanceMethod("writeLoaned", &Runtime::writeLoaned),
+      InstanceMethod("release", &Runtime::release),
       InstanceMethod("write", &Runtime::write), InstanceMethod("close", &Runtime::dispose)
     });
     return cls.New({});

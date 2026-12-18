@@ -90,3 +90,29 @@ test('numeric views follow buffer growth and strings preserve valid Unicode', ()
   }
   for (const text of ['a\ud800x', '\udfff', '\ud800\ud800']) assert.throws(() => type({ kind: 'string' }).serialize(text));
 });
+
+test('serializeInto reuses offset shared memory, clears alignment gaps and bounds writes', () => {
+  const support = type(struct({ tag: { kind: 'uint8' }, id: { kind: 'uint64' },
+    bytes: { kind: 'sequence', element: { kind: 'uint8', octet: true } } }));
+  const value = { tag: 1, id: 8n, bytes: [0, 127, 255] };
+  for (const representation of support.representations) for (const endianness of ['little', 'big']) {
+    const options = { representation, endianness };
+    const expected = support.serialize(value, options);
+    const storage = new Uint8Array(new SharedArrayBuffer(expected.length + 8)).fill(0xcc);
+    const destination = storage.subarray(3, -2);
+    const count = support.serializeInto(value, destination, options);
+    assert.equal(count, expected.length);
+    assert.deepEqual(Buffer.from(destination.subarray(0, count)), expected);
+    assert.equal(storage[2], 0xcc);
+    assert.equal(storage[3 + count], 0xcc);
+    const data = destination.subarray(0, count);
+    const view = support.deserialize(data, { octets: 'view' });
+    const copy = support.deserialize(data);
+    assert.equal(view.bytes.buffer, storage.buffer);
+    data[count - 1] = 9;
+    assert.equal(view.bytes[2], 9);
+    assert.deepEqual(copy, value);
+    assert.throws(() => support.serializeInto(value, data.subarray(0, -1), options), /too small/);
+    assert.throws(() => support.deserialize(data, { octets: 'invalid' }), /octet/);
+  }
+});

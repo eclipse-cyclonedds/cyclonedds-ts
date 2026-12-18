@@ -66,6 +66,15 @@ async function cycle(index) {
       for (let i = 0; i < batch; i++) assert.equal(copies[i].userID, samples[i].userID);
       delivered += batch * 2;
     }
+    const direct = p.createTopic('QA_Loan_' + process.pid, HelloWorld_MsgType);
+    const sender = direct.createWriter(qos), receiver = direct.createReader(qos);
+    const value = { userID: index, message: 'loan', payload };
+    assert.throws(() => sender.writeLoaned(value, 16), /too small/);
+    sender.writeLoaned(value, 1200);
+    const loan = receiver.takeLoaned(1);
+    const frame = loan.samples[0].data;
+    assert.equal(HelloWorld_MsgType.deserialize(frame).userID, index);
+    if (index % 2) loan.returnLoan(); // Exercise finalizer cleanup on alternate cycles.
     const keyed = p.createTopic('QA_Keyed_' + process.pid, Devices_ReadingType);
     const r = keyed.createReader(qos), w = keyed.createWriter({ ...qos, autodisposeUnregisteredInstances: false });
     for (let sensor = 0; sensor < 8; sensor++) {

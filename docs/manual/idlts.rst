@@ -11,6 +11,14 @@ JavaScript module (``.mjs``). Regenerate both when the IDL changes.
 
    $ npx idlts -I common -D USE_SENSOR Reading.idl -o generated
 
+To validate a single input in CI, run ``npx idlts --check Reading.idl``.
+This runs generation in a temporary directory, verifies both output files
+and removes the directory. Compiler diagnostics go to the terminal and
+a failed check returns a nonzero exit status. Include the same ``-I``,
+``-D`` and ``--lower-bitsets`` options as your normal build. Omit ``-o``
+and ``-b``. Run ``npx idlts --help`` for launcher options, ``-h`` for the
+compiler options or ``--version`` for the binding version.
+
 The launcher defaults to final extensibility. Use explicit IDL annotations
 when other language bindings share the definition. The frontend resolves
 includes, constants, typedefs and union labels.

@@ -1,11 +1,12 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { TypeSupport } from './index.js';
+import type { GeneratedTypeSupport as TypeSupport } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
 /** Hex-encoded XCDR2 metadata provided by Cyclone idlc. */
 export interface XTypesMetadata { readonly typeInformation: string; readonly typeMapping: string }
+export interface DeserializationOptions { octets?: 'array' | 'view' }
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
 export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly mustUnderstand?: boolean }
 export interface UnionCase {
@@ -37,7 +38,8 @@ class Stream {
   get view(): DataView {
     return this.numeric ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
   }
-  constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean) {
+  constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean,
+              readonly fixed = false, readonly viewOctets = false) {
     this.limit = reading ? data.length : MAX_SIZE;
   }
   reserve(size: number, alignment = 1): number {
@@ -46,6 +48,11 @@ class Stream {
     const end = offset + size;
     if (!Number.isSafeInteger(size) || size < 0 || end > this.limit)
       throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 16 MiB');
+    if (this.fixed) {
+      if (end > this.data.length) throw new RangeError('CDR destination too small');
+      // Reused output may contain previous sample bytes in alignment gaps.
+      if (offset > this.offset) this.data.fill(0, this.offset, offset);
+    }
     if (end > this.data.length) {
       const grown = Buffer.alloc(Math.min(MAX_SIZE, Math.max(end, this.data.length * 2)));
       this.data.copy(grown, 0, 0, this.offset); this.data = grown; this.numeric = undefined;
@@ -284,6 +291,10 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
         const row = (i: number, input: unknown, name: string): unknown => {
           if (i === dims.length) return visit(s.element, c, input, name);
           const n = dims[i]!;
+          if (i === dims.length - 1 && c.reading && c.viewOctets && s.element.kind === 'uint8' && s.element.octet) {
+            const start = c.reserve(n);
+            return c.data.subarray(start, start + n);
+          }
           const bytes = i === dims.length - 1 && s.element.kind === 'uint8' && s.element.octet;
           if (!c.reading && ((!Array.isArray(input) && !(bytes && input instanceof Uint8Array)) || input.length !== n))
             fail(name, 'invalid array dimension');
@@ -309,6 +320,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
           return value;
         }
         if (c.reading) {
+          if (c.viewOctets) return c.data.subarray(start, start + n);
           const bytes = new Array<number>(n);
           for (let i = 0; i < n; i++) bytes[i] = c.data[start + i]!;
           return bytes;
@@ -451,6 +463,17 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
   const keyed = schema.kind === 'union' ? !!schema.key : schema.kind === 'struct' && schema.fields.some(field => field.key);
   // Reuse a bounded size hint, never a buffer retained by the application.
   let capacity = 256;
+  function encode(value: T, options: SerializationOptions, target?: Buffer): Stream {
+    const representation = options.representation ?? defaultRepresentation;
+    if (!allowed.includes(representation)) throw new TypeError(`Unsupported representation ${representation} for ${typeName}`);
+    if (options.endianness !== undefined && !['little', 'big'].includes(options.endianness)) throw new TypeError('Invalid endianness');
+    const little = options.endianness !== 'big';
+    const stream = new Stream(target ?? Buffer.alloc(capacity), false, representation === 'xcdr1' ? 1 : 2, little, !!target);
+    if (target) target.fill(0, 0, 4);
+    stream.data[1] = encoding(schema, representation) + (little ? 1 : 0);
+    visit(schema, stream, value, typeName);
+    return stream;
+  }
   return Object.freeze({ typeName, fingerprint, keyed, ...(metadata && { xtypes: metadata }),
     getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
     // Use a full sample with default payload for the native DDS key operations.
@@ -470,17 +493,20 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       return this.serialize(sample as T, { representation });
     }, representations: allowed, defaultRepresentation, extensibility,
     serialize(value: T, options: SerializationOptions = {}): Buffer {
-      const representation = options.representation ?? defaultRepresentation;
-      if (!allowed.includes(representation)) throw new TypeError(`Unsupported representation ${representation} for ${typeName}`);
-      if (options.endianness !== undefined && !['little', 'big'].includes(options.endianness)) throw new TypeError('Invalid endianness');
-      const little = options.endianness !== 'big';
-      const stream = new Stream(Buffer.alloc(capacity), false, representation === 'xcdr1' ? 1 : 2, little);
-      stream.data[1] = encoding(schema, representation) + (little ? 1 : 0);
-      visit(schema, stream, value, typeName);
+      const stream = encode(value, options);
       capacity = Math.min(65536, Math.max(256, stream.offset));
       return stream.data.subarray(0, stream.offset);
     },
-    deserialize(data: Uint8Array): T {
+    serializeInto(value: T, destination: Uint8Array, options: SerializationOptions = {}): number {
+      if (!(destination instanceof Uint8Array) || destination.byteLength < 4)
+        throw new RangeError('CDR destination too small');
+      const target = Buffer.isBuffer(destination) ? destination :
+        Buffer.from(destination.buffer, destination.byteOffset, destination.byteLength);
+      return encode(value, options, target).offset;
+    },
+    deserialize(data: Uint8Array, options?: DeserializationOptions): T {
+      if (options?.octets !== undefined && options.octets !== 'array' && options.octets !== 'view')
+        throw new TypeError('Invalid octet decoding mode');
       if (data.byteLength < 4 || data.byteLength > MAX_SIZE || data[0] !== 0)
         throw new TypeError('Invalid CDR encapsulation');
       const identifier = data[1]!, format = identifier & ~1;
@@ -489,7 +515,7 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       if (data[2] !== 0 || (data[3]! & ~3) !== 0) throw new TypeError('Unsupported CDR encapsulation options');
       // Only borrow the input during this synchronous call. Decoded values own their data.
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1);
+      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1, false, options?.octets === 'view');
       // RTPS encapsulation options can explicitly identify trailing padding.
       stream.limit -= data[3]! & 3;
       if (stream.limit < 4) throw new TypeError('Invalid CDR encapsulation padding');

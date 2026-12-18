@@ -128,6 +128,25 @@ Both `BUILD_DDSLIB` (Node addon) and `BUILD_IDLLIB` (IDL backend) default to `ON
 
 The default addon location is `build/ddsts.node`. Set `CYCLONEDDS_TS_NATIVE` to an absolute `.node` file path if you build elsewhere. Keep Cyclone DDS's shared library available to the dynamic loader when deploying. Released platform packages bundle their required native binaries. Source builds use the matching core installation configured in CMake.
 
+## Diagnostics and examples
+
+In an application with `@cyclonedds/ts` installed, check the native addon
+and compiler, validate an IDL file without keeping generated files, or
+list discovered endpoints while your application runs.
+
+```sh
+npx ddsts doctor
+npx idlts --check Reading.idl
+npx ddsts inspect --domain 0 --topic HelloWorld --timeout 3000 --json
+```
+
+Both `ddsts` commands support `--json`. In a source checkout, use
+`node src/cli/ddsts.mjs` in place of `npx ddsts`. After the native build,
+`npm run examples` runs the [keyed sensor](examples/instances/lifecycle.mjs),
+[QoS mismatch](examples/diagnostics/matching.mjs) and
+[loaned frame](examples/loans/frames.mjs) examples.
+See the [troubleshooting guide](docs/manual/howtos/diagnostics.rst).
+
 ## Generate an IDL mapping
 
 ```idl
@@ -490,7 +509,7 @@ The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable a
 
 [Advanced IDL mappings](docs/manual/idlts.rst) support sequence-based recursion up to 64 recursive references per path. Derived structs expose base members directly and retain inherited keys. Bitmasks expose named flags. For bitsets, run `npx idlts --lower-bitsets Packed.idl -o generated` and share the emitted `Packed.wire.idl` with other peers. This mode uses packed unsigned integers because the Cyclone 11.1 frontend cannot parse native bitsets.
 
-Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, external members, wide characters and strings, and loaned buffers. Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
+Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, external members, and wide characters and strings. Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
 
 ## Verification
 
@@ -517,6 +536,16 @@ DDS delivery and teardown, or `npm run test:fuzz` for seeded serialization
 checks. The [testing guide](docs/manual/testing.rst) explains how to replay
 a seed, run Valgrind with `npm run test:leaks` and set up an independent
 Cyclone DDS Python peer for `npm run test:python`.
+
+## Loaned samples and shared memory
+
+Use `reader.takeOne()` for a single decoded value. For unkeyed types,
+`writer.writeLoaned(value, capacity)` encodes into native storage.
+`reader.takeLoaned()` exposes serialized frames with per-sample `zeroCopy`
+and `viaPsmx` flags. Always call `batch.returnLoan()` in a `finally` block.
+Keep borrowed buffers local and copy any data you need after return.
+See [loan lifetime and shared memory](docs/manual/api/loans.rst) and
+[the Iceoryx test](docs/manual/testing.rst) for configuration and limits.
 
 ## Manual and benchmarks
 

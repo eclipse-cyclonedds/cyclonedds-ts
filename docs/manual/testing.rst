@@ -109,6 +109,27 @@ exercise XCDR1, XCDR2 and an XCDR2 writer with a default reader.
 Release checks run ten stress cycles per platform. Debian x64 also runs
 the seeded generator and the Python peer. Debian ARM64 runs Memcheck.
 
+.. _test-shared-memory:
+
+Test shared memory
+------------------
+
+On Linux, build Cyclone DDS with ``ENABLE_ICEORYX=ON`` and use that
+installation for the addon and runtime library path. The test needs the
+Iceoryx PSMX plugin, a running ``iox-roudi`` service and sufficient shared
+memory. The plugin and service are separate dependencies. After building
+the addon, run the following in a shell with access to the service.
+
+.. code-block:: console
+
+   $ npm run qa:prepare
+   $ export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface name="lo" multicast="true"/><PubSubMessageExchange type="iox" config="INSTANCE_NAME=local;LOG_LEVEL=WARN;"/></Interfaces></General></Domain></CycloneDDS>'
+   $ DDSTS_PSMX=local npm run test:shared-memory
+
+The test starts a second Node.js process and checks both the decoded
+payload and the PSMX receive callback. Delivery over UDP alone cannot
+satisfy this check.
+
 Run benchmarks
 --------------
 
@@ -122,6 +143,11 @@ sequence of 32, 256 or 1024 bytes. Payload size counts sequence bytes only.
 Both XCDR1 and XCDR2 run the following operations.
 
 * Encode serializes the same object into a new buffer.
+* Encode into reuses a destination buffer. Decode view borrows octets.
+* The single-sample cases compare ``takeOne()`` with array and Buffer
+  inputs. The loan case includes direct encoding, taking a batch, decoding
+  an octet view and returning the loan. Small payloads can cost more to
+  borrow than to copy.
 * Decode deserializes a buffer prepared outside the timed loop.
 * Local write plus take uses a matched reliable writer and reader in one
   participant. It includes both codec operations and native calls.
