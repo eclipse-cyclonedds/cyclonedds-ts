@@ -1,7 +1,7 @@
 // Build Cyclone's native descriptor only for keyed topics. The core then owns
 // key extraction, canonical hashes, instance matching and key-only messages.
 #pragma once
-#include <dds/dds.h>
+#include "sertype.h"
 #include <napi.h>
 #include <memory>
 #include <map>
@@ -114,7 +114,7 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
   }
   return dds_dynamic_type_ref(&type.value);
 }
-inline dds_entity_t topic(dds_entity_t participant, const std::string &name, const std::string &typeName, Napi::Object schema) {
+inline dds_entity_t topic(dds_entity_t participant, const std::string &name, const std::string &typeName, Napi::Object schema, const ddsts_metadata &meta) {
   DynamicType type(build(participant, schema, typeName, 0));
   dds_typeinfo_t *info = nullptr;
   check(dds_dynamic_type_register(&type.value, &info));
@@ -123,10 +123,18 @@ inline dds_entity_t topic(dds_entity_t participant, const std::string &name, con
   check(dds_create_topic_descriptor(DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, info, 0, &descriptor));
   std::unique_ptr<dds_topic_descriptor_t, decltype(&dds_delete_topic_descriptor)> owner(descriptor, dds_delete_topic_descriptor);
   if (!descriptor->m_nkeys) throw std::invalid_argument("Expected a keyed DDS descriptor");
-  return dds_create_topic(participant, descriptor, name.c_str(), nullptr, nullptr);
+  // Retain the native key operations, but advertise the IDL compiler's exact
+  // type identity (including aliases and annotations) when available.
+  auto topicDescriptor = *descriptor;
+  if (meta.info.sz) {
+    if (!(descriptor->m_flagset & DDS_TOPIC_XTYPES_METADATA)) throw std::runtime_error("Missing native XTypes support");
+    topicDescriptor.type_information = meta.info;
+    topicDescriptor.type_mapping = meta.map;
+  }
+  return dds_create_topic(participant, &topicDescriptor, name.c_str(), nullptr, nullptr);
 }
 #else
-inline dds_entity_t topic(dds_entity_t, const std::string &, const std::string &, Napi::Object) {
+inline dds_entity_t topic(dds_entity_t, const std::string &, const std::string &, Napi::Object, const ddsts_metadata &) {
   throw std::runtime_error("Keyed topics require Cyclone DDS with type library support");
 }
 #endif

@@ -7,6 +7,9 @@
 #include <stdexcept>
 #include <vector>
 #include "keyed.hpp"
+#ifdef DDS_HAS_TYPELIB
+#include <dds/ddsi/ddsi_typelib.h>
+#endif
 
 namespace {
 enum class Kind { Participant, Topic, Writer, Reader };
@@ -36,6 +39,84 @@ std::string text(const Napi::Value &v) {
   if (s.empty() || s.find('\0') != std::string::npos) throw std::invalid_argument("Invalid string");
   return s;
 }
+dds_duration_t durationMs(Napi::Value value, dds_duration_t fallback = DDS_INFINITY) {
+  if (value.IsUndefined()) return fallback;
+  const double n = value.As<Napi::Number>().DoubleValue();
+  if (!std::isfinite(n) || std::floor(n) != n || n < 0 || n > DDS_INFINITY / DDS_NSECS_IN_MSEC)
+    throw std::invalid_argument("Invalid DDS duration");
+  return DDS_MSECS(static_cast<dds_duration_t>(n));
+}
+
+void configureQos(dds_qos_t *qos, Napi::Object options, bool writer) {
+  auto reliability = options.Get("reliability");
+  if (!reliability.IsUndefined()) {
+    const auto r = text(reliability);
+    dds_qset_reliability(qos, r == "reliable" ? DDS_RELIABILITY_RELIABLE : DDS_RELIABILITY_BEST_EFFORT,
+      durationMs(options.Get("maxBlockingTimeMs"), DDS_MSECS(100)));
+  }
+  auto durability = options.Get("durability");
+  if (!durability.IsUndefined())
+    dds_qset_durability(qos, text(durability) == "transient-local" ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
+
+  auto history = options.Get("history"), depth = options.Get("historyDepth");
+  if (!history.IsUndefined() && text(history) == "keep-all") dds_qset_history(qos, DDS_HISTORY_KEEP_ALL, 1);
+  else if (!depth.IsUndefined() || !history.IsUndefined())
+    dds_qset_history(qos, DDS_HISTORY_KEEP_LAST, depth.IsUndefined() ? 1 : static_cast<int32_t>(integer(depth, 1, INT32_MAX)));
+  if (auto v = options.Get("resourceLimits"); !v.IsUndefined()) {
+    auto limit = [&](const char *name) -> int32_t {
+      auto n = v.As<Napi::Object>().Get(name);
+      return n.IsUndefined() ? DDS_LENGTH_UNLIMITED : static_cast<int32_t>(integer(n, 1, INT32_MAX));
+    };
+    dds_qset_resource_limits(qos, limit("maxSamples"), limit("maxInstances"), limit("maxSamplesPerInstance"));
+  }
+  // Creating an endpoint on a participant passes these to its implicit publisher/subscriber.
+  if (auto v = options.Get("partitions"); !v.IsUndefined()) {
+    auto array = v.As<Napi::Array>();
+    std::vector<std::string> names;
+    std::vector<const char *> pointers;
+    for (uint32_t i = 0; i < array.Length(); ++i) names.push_back(array.Get(i).As<Napi::String>().Utf8Value());
+    for (const auto &name : names) pointers.push_back(name.c_str());
+    dds_qset_partition(qos, static_cast<uint32_t>(names.size()), pointers.data());
+  }
+  if (auto v = options.Get("deadlineMs"); !v.IsUndefined()) dds_qset_deadline(qos, durationMs(v));
+  if (auto v = options.Get("latencyBudgetMs"); !v.IsUndefined()) dds_qset_latency_budget(qos, durationMs(v));
+  if (auto v = options.Get("ownership"); !v.IsUndefined())
+    dds_qset_ownership(qos, text(v) == "exclusive" ? DDS_OWNERSHIP_EXCLUSIVE : DDS_OWNERSHIP_SHARED);
+  if (auto v = options.Get("destinationOrder"); !v.IsUndefined())
+    dds_qset_destination_order(qos, text(v) == "source-timestamp" ?
+      DDS_DESTINATIONORDER_BY_SOURCE_TIMESTAMP : DDS_DESTINATIONORDER_BY_RECEPTION_TIMESTAMP);
+  auto liveliness = options.Get("liveliness"), lease = options.Get("livelinessLeaseDurationMs");
+  if (!liveliness.IsUndefined() || !lease.IsUndefined()) {
+    const auto kind = liveliness.IsUndefined() ? "automatic" : text(liveliness);
+    dds_qset_liveliness(qos, kind == "manual-by-topic" ? DDS_LIVELINESS_MANUAL_BY_TOPIC :
+      kind == "manual-by-participant" ? DDS_LIVELINESS_MANUAL_BY_PARTICIPANT : DDS_LIVELINESS_AUTOMATIC, durationMs(lease));
+  }
+  if (writer) {
+    if (auto v = options.Get("autodisposeUnregisteredInstances"); !v.IsUndefined())
+      dds_qset_writer_data_lifecycle(qos, v.As<Napi::Boolean>().Value());
+    if (auto v = options.Get("ownershipStrength"); !v.IsUndefined()) dds_qset_ownership_strength(qos, v.As<Napi::Number>().Int32Value());
+    if (auto v = options.Get("transportPriority"); !v.IsUndefined()) dds_qset_transport_priority(qos, v.As<Napi::Number>().Int32Value());
+    if (auto v = options.Get("lifespanMs"); !v.IsUndefined()) dds_qset_lifespan(qos, durationMs(v));
+  } else {
+    if (auto v = options.Get("timeBasedFilterMs"); !v.IsUndefined()) dds_qset_time_based_filter(qos, durationMs(v));
+    if (auto v = options.Get("typeConsistency"); !v.IsUndefined()) {
+      auto policy = v.As<Napi::Object>();
+      auto flag = [&](const char *name, bool fallback = false) {
+        auto option = policy.Get(name);
+        return option.IsUndefined() ? fallback : option.As<Napi::Boolean>().Value();
+      };
+      auto kind = policy.Get("kind");
+      const bool exact = !kind.IsUndefined() && text(kind) == "disallow-coercion";
+      // Exact matching compares Minimal TypeIdentifiers directly. Do not also
+      // request widening checks on the sample: Cyclone 11.1 would require
+      // non-key fields in key-only mutable dispose/unregister messages.
+      dds_qset_type_consistency(qos, exact ? DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION : DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
+        flag("ignoreSequenceBounds", !exact), flag("ignoreStringBounds", !exact), flag("ignoreMemberNames"),
+        flag("preventTypeWidening"), flag("forceTypeValidation"));
+    }
+  }
+}
+
 class Runtime : public Napi::ObjectWrap<Runtime> {
   std::map<uint32_t, Entity> entities;
   uint32_t next = 1;
@@ -71,16 +152,28 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
   Napi::Value topic(const Napi::CallbackInfo &info) {
     return guard(info, [&] {
       auto p = get(info[0], Kind::Participant); auto typeName = text(info[1]); auto name = text(info[2]); auto fp = text(info[3]);
+      ddsts_metadata meta{};
+      if (!info[7].IsUndefined() || !info[8].IsUndefined()) {
+        auto blob = [](Napi::Value value) -> dds_type_meta_ser {
+          if (!value.IsBuffer()) throw std::invalid_argument("Expected XTypes metadata buffers");
+          auto bytes = value.As<Napi::Buffer<uint8_t>>();
+          if (!bytes.Length() || bytes.Length() > 16u * 1024u * 1024u) throw std::invalid_argument("Invalid XTypes metadata size");
+          return {bytes.Data(), static_cast<uint32_t>(bytes.Length())};
+        };
+        meta = {blob(info[7]), blob(info[8])};
+        if (!ddsts_metadata_valid(typeName.c_str(), &meta))
+          throw std::invalid_argument("Invalid or mismatched XTypes metadata, or Cyclone DDS lacks type library support");
+      }
       if (info[6].IsObject()) {
         auto allowed = integer(info[4], 1, 5);
-        auto h = keyed::topic(p.handle, name, typeName, info[6].As<Napi::Object>());
+        auto h = keyed::topic(p.handle, name, typeName, info[6].As<Napi::Object>(), meta);
         check(h);
         const ddsi_sertype *type = nullptr;
         auto rc = dds_get_entity_sertype(h, &type);
         if (rc < 0) { dds_delete(h); check(rc); }
         return add(info.Env(), {h, Kind::Topic, integer(info[0], 1, UINT32_MAX), p.handle, type, 0, true, allowed});
       }
-      auto *type = ddsts_type_new(typeName.c_str(), fp.c_str(), integer(info[4], 1, 5), integer(info[5], 0, 2));
+      auto *type = ddsts_type_new(typeName.c_str(), fp.c_str(), integer(info[4], 1, 5), integer(info[5], 0, 2), &meta);
       if (!type) throw std::invalid_argument("Invalid type fingerprint or allocation failure");
       auto h = dds_create_topic_sertype(p.handle, name.c_str(), &type, nullptr, nullptr, nullptr);
       if (h < 0) { ddsi_sertype_unref(type); check(h); }
@@ -93,22 +186,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       if (!info[1].IsObject()) throw std::invalid_argument("Expected QoS object");
       auto options = info[1].As<Napi::Object>();
       std::unique_ptr<dds_qos_t, decltype(&dds_delete_qos)> qos(dds_create_qos(), dds_delete_qos);
-      auto reliability = options.Get("reliability");
-      if (!reliability.IsUndefined()) {
-        auto r = text(reliability);
-        if (r != "reliable" && r != "best-effort") throw std::invalid_argument("Invalid reliability");
-        dds_qset_reliability(qos.get(), r == "reliable" ? DDS_RELIABILITY_RELIABLE : DDS_RELIABILITY_BEST_EFFORT, DDS_MSECS(100));
-      }
-      auto durability = options.Get("durability");
-      if (!durability.IsUndefined()) {
-        auto d = text(durability);
-        if (d != "transient-local" && d != "volatile") throw std::invalid_argument("Invalid durability");
-        dds_qset_durability(qos.get(), d == "transient-local" ? DDS_DURABILITY_TRANSIENT_LOCAL : DDS_DURABILITY_VOLATILE);
-      }
-      auto depth = options.Get("historyDepth");
-      if (!depth.IsUndefined()) dds_qset_history(qos.get(), DDS_HISTORY_KEEP_LAST, static_cast<int32_t>(integer(depth, 1, INT32_MAX)));
-      auto autodispose = options.Get("autodisposeUnregisteredInstances");
-      if (writer && !autodispose.IsUndefined()) dds_qset_writer_data_lifecycle(qos.get(), autodispose.ToBoolean().Value());
+      configureQos(qos.get(), options, writer);
       uint32_t selected = (t.allowed & DDS_DATA_REPRESENTATION_FLAG_XCDR1) ? 1u : 2u;
       auto representationOption = options.Get("dataRepresentation");
       if (!representationOption.IsUndefined()) {
@@ -243,6 +321,90 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       return result;
     });
   }
+  Napi::Value incompatibleQosStatus(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      auto result = Napi::Object::New(info.Env());
+      auto populate = [&](const auto &status) {
+        result.Set("totalCount", status.total_count);
+        result.Set("totalCountChange", status.total_count_change);
+        result.Set("lastPolicyId", status.last_policy_id);
+        static const std::map<uint32_t, const char *> names = {
+          {DDS_RELIABILITY_QOS_POLICY_ID, "reliability"}, {DDS_DURABILITY_QOS_POLICY_ID, "durability"},
+          {DDS_PRESENTATION_QOS_POLICY_ID, "presentation"}, {DDS_DEADLINE_QOS_POLICY_ID, "deadline"},
+          {DDS_LATENCYBUDGET_QOS_POLICY_ID, "latencyBudget"}, {DDS_LIVELINESS_QOS_POLICY_ID, "liveliness"},
+          {DDS_OWNERSHIP_QOS_POLICY_ID, "ownership"}, {DDS_DESTINATIONORDER_QOS_POLICY_ID, "destinationOrder"},
+          {DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID, "typeConsistency"},
+          {DDS_DATA_REPRESENTATION_QOS_POLICY_ID, "dataRepresentation"}
+        };
+        auto it = names.find(status.last_policy_id);
+        if (it != names.end()) result.Set("lastPolicy", it->second);
+        else result.Set("lastPolicy", info.Env().Undefined());
+      };
+      if (e.kind == Kind::Writer) {
+        dds_offered_incompatible_qos_status_t status{};
+        check(dds_get_offered_incompatible_qos_status(e.handle, &status));
+        populate(status);
+      } else {
+        dds_requested_incompatible_qos_status_t status{};
+        check(dds_get_requested_incompatible_qos_status(e.handle, &status));
+        populate(status);
+      }
+      return result;
+    });
+  }
+  static size_t matches(const Entity &e, dds_instance_handle_t *handles = nullptr, size_t capacity = 0) {
+    const auto count = e.kind == Kind::Writer ? dds_get_matched_subscriptions(e.handle, handles, capacity)
+                                             : dds_get_matched_publications(e.handle, handles, capacity);
+    check(count);
+    return static_cast<size_t>(count);
+  }
+  Napi::Value matchedCount(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      return Napi::Number::New(info.Env(), static_cast<double>(matches(e)));
+    });
+  }
+  Napi::Value matchedEndpoints(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      auto result = Napi::Array::New(info.Env());
+      std::vector<dds_instance_handle_t> handles(matches(e));
+      if (handles.empty()) return result;
+      // Matching may change between the count, enumeration and data calls.
+      const size_t count = matches(e, handles.data(), handles.size());
+      if (count < handles.size()) handles.resize(count);
+      uint32_t index = 0;
+      for (auto handle : handles) {
+        auto *raw = e.kind == Kind::Writer ? dds_get_matched_subscription_data(e.handle, handle)
+                                           : dds_get_matched_publication_data(e.handle, handle);
+        if (!raw) continue;
+        std::unique_ptr<dds_builtintopic_endpoint_t, decltype(&dds_builtintopic_free_endpoint)> peer(raw, dds_builtintopic_free_endpoint);
+        auto entry = Napi::Object::New(info.Env());
+        entry.Set("handle", Napi::BigInt::New(info.Env(), static_cast<uint64_t>(handle)));
+        entry.Set("topicName", peer->topic_name);
+        entry.Set("typeName", peer->type_name);
+#ifdef DDS_HAS_TYPELIB
+        const dds_typeinfo_t *typeInfo = nullptr;
+        check(dds_builtintopic_get_endpoint_type_info(peer.get(), &typeInfo));
+        if (typeInfo) {
+          ddsi_typeid_str buf;
+          if (auto id = ddsi_typeinfo_minimal_typeid(typeInfo)) entry.Set("minimalTypeId", ddsi_make_typeid_str(&buf, id));
+          if (auto id = ddsi_typeinfo_complete_typeid(typeInfo)) entry.Set("completeTypeId", ddsi_make_typeid_str(&buf, id));
+        }
+#endif
+        result.Set(index++, entry);
+      }
+      return result;
+    });
+  }
+  Napi::Value assertLiveliness(const Napi::CallbackInfo &info) {
+    return guard(info, [&] {
+      const auto &e = entities.at(integer(info[0], 1, UINT32_MAX));
+      check(dds_assert_liveliness(e.handle));
+      return info.Env().Undefined();
+    });
+  }
   Napi::Value dispose(const Napi::CallbackInfo &info) {
     return guard(info, [&]() -> Napi::Value { close(integer(info[0], 1, UINT32_MAX)); return info.Env().Undefined(); });
   }
@@ -256,6 +418,9 @@ public:
     auto cls = DefineClass(env, "DDSRuntime", {
       InstanceMethod("createParticipant", &Runtime::participant), InstanceMethod("createTopic", &Runtime::topic),
       InstanceMethod("createWriter", &Runtime::writer), InstanceMethod("createReader", &Runtime::reader),
+      InstanceMethod("incompatibleQosStatus", &Runtime::incompatibleQosStatus),
+      InstanceMethod("matchedEndpoints", &Runtime::matchedEndpoints),
+      InstanceMethod("matchedCount", &Runtime::matchedCount), InstanceMethod("assertLiveliness", &Runtime::assertLiveliness),
       InstanceMethod("instance", &Runtime::instance), InstanceMethod("takeWithInfo", &Runtime::takeWithInfo),
       InstanceMethod("write", &Runtime::write), InstanceMethod("take", &Runtime::take), InstanceMethod("close", &Runtime::dispose)
     });

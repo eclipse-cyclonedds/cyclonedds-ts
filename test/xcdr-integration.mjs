@@ -52,11 +52,19 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
       const out = participant.createTopic(`DDSTS_Xcdr_Out_${suffix}`, wireType);
       const back = participant.createTopic(`DDSTS_Xcdr_Back_${suffix}`, support);
       const writer = out.createWriter({ reliability: 'reliable', dataRepresentation: representation });
-      const reader = back.createReader({ reliability: 'reliable', dataRepresentation: representation });
+      const evolved = ['appendable', 'mutable', 'nested'].includes(mode);
+      const reader = back.createReader({ reliability: 'reliable', dataRepresentation: representation,
+        typeConsistency: { kind: evolved ? 'allow-coercion' : 'disallow-coercion', forceTypeValidation: true } });
+      const strict = evolved && back.createReader({ dataRepresentation: representation,
+        typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
       let result; const end = Date.now() + 15000;
       while (!result && Date.now() < end) {
         writer.write(value); await sleep(100); result = reader.take()[0];
         if (exited && !result) break;
+      }
+      if (strict) {
+        assert.deepEqual(strict.take(), [], 'strict reader accepted an evolved schema');
+        assert.equal(strict.incompatibleQosStatus().lastPolicy, 'typeConsistency');
       }
       assert.deepEqual(result, expected, stderr || 'No C peer reply');
       if (mode === 'keyed') {

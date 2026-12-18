@@ -16,7 +16,7 @@ IDLTS_EXPORT idl_retcode_t generate(const idl_pstate_t *pstate, const idlc_gener
   ts_buffer_t ts = {0}, js = {0};
   char *ts_path = NULL, *js_path = NULL;
   FILE *ts_file = NULL, *js_file = NULL;
-  idl_retcode_t result = ts_generate_types(pstate, runtime, &ts, &js);
+  idl_retcode_t result = ts_generate_types(pstate, config, runtime, &ts, &js);
   if (result) goto done;
   const char *source = pstate->sources->path->name;
   if ((result = idl_generate_out_file(source, config->output_dir, config->base_dir, "ts", &ts_path, false)) < 0 ||
