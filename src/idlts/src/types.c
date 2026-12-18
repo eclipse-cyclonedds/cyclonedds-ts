@@ -254,7 +254,10 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
     if (schema) ts_append(out, "{\"kind\":\"array\",\"length\":%u,\"element\":", dim->value.uint32);
     else ts_append(out, "Array<");
     emit_type(ctx, out, node, NULL, schema, depth + 1);
-    ts_append(out, schema ? "}" : ">"); return;
+    ts_append(out, schema ? "}" : ">");
+    if (!schema && idl_type(idl_strip(node, IDL_STRIP_ALIASES)) == IDL_OCTET)
+      ts_append(out, " | globalThis.Uint8Array");
+    return;
   }
   if (idl_is_alias(node)) {
     if (schema) emit_type(ctx, out, idl_type_spec(node), node, true, depth + 1);
@@ -302,7 +305,10 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
       ts_append(out, ",\"element\":");
     } else ts_append(out, "Array<");
     emit_type(ctx, out, seq->type_spec, NULL, schema, depth + 1);
-    ts_append(out, schema ? "}" : ">"); return;
+    ts_append(out, schema ? "}" : ">");
+    if (!schema && idl_type(idl_strip(seq->type_spec, IDL_STRIP_ALIASES)) == IDL_OCTET)
+      ts_append(out, " | globalThis.Uint8Array");
+    return;
   }
   if (idl_is_struct(node)) {
     for (size_t i = 0; i < depth; i++) if (ctx->stack[i] == node) { fail(ctx, node, "recursive types are unsupported"); return; }

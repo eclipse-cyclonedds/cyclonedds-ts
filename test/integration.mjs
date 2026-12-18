@@ -27,7 +27,7 @@ test('real DDS serialized publish/take and cascading lifecycle', { timeout: 1500
     assert.throws(() => reader.lookupInstance(value), /keyed topic/);
     const iterator = reader.samples({ signal: AbortSignal.abort() });
     assert.equal((await iterator.next()).done, true);
-    // Closing a parent interrupts a long pending receive timer immediately.
+    // Closing a parent interrupts both native receive and a long fallback timer.
     reader.take();
     const pending = reader.samples({ pollIntervalMs: 60000 }).next();
     p.close();
@@ -47,7 +47,15 @@ test('C-generated peer interoperates with TypeScript-owned CDR over RTPS', { tim
     const writer = out.createWriter(policy);
     const reader = back.createReader({ ...policy, typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
     const value = { userID: 42, message: 'TypeScript to C', payload: [1, 128, 255] };
-    const received = await receive(reader, writer, value, 15000);
+    const signal = AbortSignal.timeout(15000);
+    while ((!reader.matchedCount || !writer.matchedCount) && !signal.aborted) await sleep(10);
+    assert.ok(!signal.aborted, 'C peer discovery timed out');
+    // The incoming callback runs on a Cyclone receive thread in this case.
+    const stream = reader.samples({ signal });
+    const pending = stream.next();
+    writer.write({ ...value, payload: Buffer.from(value.payload) });
+    const { value: received } = await pending;
+    await stream.return();
     assert.deepEqual(received, { ...value, message: 'C to TypeScript' });
     assert.equal(await exit, 0, stderr);
   } finally { p.close(); peer.kill(); }

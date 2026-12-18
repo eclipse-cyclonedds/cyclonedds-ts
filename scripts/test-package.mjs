@@ -94,21 +94,29 @@ try {
   const writer = topic.createWriter({ reliability: 'reliable', partitions: ['smoke'] });
   const value = { id: 42, payload: { discriminator: State.Ready, value: 'self-contained npm package' }, prior: State.Busy };
   const handle = writer.registerInstance({ id: value.id });
-  let received;
-  const deadline = Date.now() + 10000;
-  while (!received && Date.now() < deadline) {
-    writer.write(value);
-    await new Promise(resolve => setTimeout(resolve, 100));
-    received = reader.take()[0];
-  }
-  assert.deepEqual(received, value);
+  const unread = reader.createReadCondition({ sampleState: 'not-read' });
+  const waitset = participant.createWaitSet().attach(unread);
+  const waiting = waitset.wait(5000);
+  writer.write(value);
+  assert.deepEqual(await waiting, [unread]);
+  assert.deepEqual(unread.read(), [value]);
+  assert.equal(unread.triggered, false);
+  assert.deepEqual(reader.take(), [value]);
   assert.ok(reader.matchedEndpoints()[0].completeTypeId);
   assert.equal(reader.lookupInstance(value), handle);
+  const stream = reader.samples({ signal: AbortSignal.timeout(5000) });
+  const next = stream.next();
+  writer.write(value);
+  assert.deepEqual((await next).value, value);
+  await stream.return();
   writer.dispose(handle);
   assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
   writer.unregisterInstance(handle);
 } finally { participant.close(); }
 `);
+  // This is a single-process delivery check. Keep discovery off external networks
+  // and avoid requiring multicast socket support from emulated runners.
+  env.CYCLONEDDS_URI = '<CycloneDDS><Domain><General><Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces><AllowMulticast>false</AllowMulticast></General></Domain></CycloneDDS>';
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, env, stdio: 'pipe', timeout: 20000 });
   console.log(`Verified automatic npm platform selection, isolated installation, bundled idlc -l ts, generated mappings, and DDS delivery for ${platform.name}@${platform.version}`);
   console.log(JSON.stringify({ mainArchive, platformArchive }));

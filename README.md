@@ -210,7 +210,7 @@ try {
 }
 ```
 
-`write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` polls using timers (10 ms by default), supports cancellation, and does not block Node while waiting. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms by default for explicit reliable delivery).
+`write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` uses native DDS notifications by default, supports cancellation and yields between batches. Set `pollIntervalMs` only if you want an additional timer fallback. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms by default for explicit reliable delivery).
 
 Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. Use `try/finally` for deterministic cleanup. See [Endpoint QoS](#endpoint-qos) for the available policies.
 
@@ -222,6 +222,42 @@ node examples/helloworld/publisher.mjs
 ```
 
 Cyclone's normal configuration mechanism, including `CYCLONEDDS_URI`, applies. Separate processes must share a DDS domain and have working discovery/network configuration.
+
+For octet sequences and fixed octet arrays, regenerate your mappings and pass
+a `Buffer`, `Uint8Array` or number array. The decoder returns independent
+number arrays. The codec writes UTF-8 directly into the output buffer and
+borrows the exact input range only for the duration of a synchronous decode.
+
+## Read, take and wait for data
+
+`read()` retains samples and marks them read. `take()` removes them. Use
+`readWithInfo()` or `takeWithInfo()` for sample, view and instance states,
+including lifecycle notifications. Rebuild the native addon after upgrading.
+
+```ts
+const unread = reader.createReadCondition({ sampleState: 'not-read' });
+const stop = participant.createGuardCondition();
+const waitset = participant.createWaitSet().attach(unread).attach(stop);
+try {
+  const ready = await waitset.wait(5000);
+  if (ready.includes(unread)) console.log(unread.take());
+} finally {
+  waitset.close();
+  unread.close();
+  stop.close();
+}
+```
+
+Use `reader.createQueryCondition(sample => sample.userID === 42)` for a
+selective view of one reader, or create independent readers with
+`topic.createContentFilteredTopic('selected', sample => sample.userID === 42).createReader()`.
+Predicates run locally in JavaScript after native history admission.
+
+Readers and writers support status conditions and replaceable listeners.
+For example, `reader.setListener({ dataAvailable: r => console.log(r.take()) })`
+dispatches on the Node event loop. Call `reader.setListener()` to unsubscribe.
+See [conditions and listeners](docs/manual/api/conditions.rst) for timing,
+cancellation and filtering behavior.
 
 ## Electron integration example
 
@@ -446,7 +482,27 @@ DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
 
 The integration suite checks strict and assignable type matching, same-name schema conflicts, name-only peers, partition wildcards, deadline and latency incompatibility, ownership, history, liveliness and time-based filtering. Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` checks enums, typedefs, unions and optional members in both XCDR1 and XCDR2, plus XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
 
+## Manual and benchmarks
+
+The [TypeScript manual](docs/manual/index.rst) follows the Cyclone DDS Sphinx layout.
+See [building the manual](docs/how-to-build.md) for a standalone HTML build and website integration.
+
+After building native code, run `npm run benchmark -- --json build/benchmark.json`.
+This compares XCDR1 and XCDR2 encoding, decoding and local write plus take
+at 32, 256 and 1024 payload bytes. It also measures sustained listener throughput,
+batch latency and event-loop delay. Use `--duration 5000 --batch 64` for five
+seconds per throughput case with 64 samples per burst. [Testing and benchmarks](docs/manual/testing.rst)
+explains the timing boundaries and sample counts.
+
 ## Assemble npm releases
+
+For a clean release build, use `npm ci --include=dev --omit=optional`, then
+`npm run build:native -- /path/to/cyclonedds` and `npm test`. This builds
+the core without DDS Security or TLS, the binding and both C test peers.
+The [release workflow](.github/workflows/release.yml) tests all four targets
+and assembles five archives with SHA-256 checksums. For local verification,
+place one main archive and all four companions in a directory and run
+`npm run release:check -- /path/to/archives`. See [distribution](docs/manual/distribution.rst).
 
 After building the core and wrapper in Release mode, generate a native companion for the current machine:
 

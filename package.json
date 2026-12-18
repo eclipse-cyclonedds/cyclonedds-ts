@@ -25,16 +25,19 @@
     "build": "tsc -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
     "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
-    "test:integration": "npm run build && npm run generate:example && npm run generate:xcdr-test && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs",
+    "test:integration": "npm run build && npm run generate:example && npm run generate:xcdr-test && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs",
     "package:platform": "node scripts/package-platform.mjs",
     "test:package": "node scripts/test-package.mjs",
     "prepack": "npm run build",
-    "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated"
+    "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated",
+    "benchmark": "npm run build && npm run generate:example && node benchmarks/run.mjs",
+    "build:native": "sh scripts/build-native.sh",
+    "release:check": "node scripts/check-release.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
-    "typescript": "^5.7.0",
-    "node-addon-api": "^8.0.0"
+    "node-addon-api": "^8.0.0",
+    "typescript": "^5.7.0"
   },
   "optionalDependencies": {
     "@cyclonedds/ts-darwin-arm64": "11.1.0",

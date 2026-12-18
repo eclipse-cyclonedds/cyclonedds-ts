@@ -1,3 +1,5 @@
+import { anyState, LocalHistory, stateMask, type StateFilter } from './history.js';
+export type { StateFilter } from './history.js';
 import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
 import type { DataRepresentation, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
@@ -32,6 +34,8 @@ export interface MatchedEndpoint {
   completeTypeId?: string;
 }
 export interface SampleInfo {
+  sampleState: 'read' | 'not-read';
+  viewState: 'new' | 'not-new';
   validData: boolean;
   instanceHandle: InstanceHandle;
   instanceState: 'alive' | 'disposed' | 'no-writers';
@@ -85,8 +89,14 @@ interface Native {
   createWriter(topic: number, qos: Qos): number;
   createReader(topic: number, qos: Qos): number;
   write(writer: number, value: Buffer): void;
-  take(reader: number, maxSamples: number): Buffer[];
-  takeWithInfo(reader: number, maxSamples: number): Sample<Buffer>[];
+  receive(reader: number, max: number, mask: number, take: boolean, info: true): Sample<Buffer>[];
+  receive(reader: number, max: number, mask: number, take: boolean, info: false): Buffer[];
+  condition(parent: number, kind: 'guard' | 'waitset' | 'read', mask?: number): number;
+  trigger(entity: number, value?: boolean): boolean;
+  listen(entity: number, mask: number, callback: () => void): void;
+  status(entity: number, mask: number, operation: 'enable' | 'take' | 'read'): number;
+  attach(waitset: number, condition: number, attach: boolean): void;
+  wait(waitset: number, timeoutMs: number): Promise<void>;
   instance(entity: number, operation: string, key: Buffer | bigint): bigint | undefined;
   incompatibleQosStatus(entity: number): IncompatibleQosStatus;
   matchedEndpoints(entity: number): MatchedEndpoint[];
@@ -172,18 +182,129 @@ abstract class Entity {
   protected closed = false;
   protected readonly children = new Set<Entity>();
   constructor(protected readonly native: Native, protected readonly handle: number,
-              private readonly parent?: Entity) { parent?.children.add(this); }
+              private readonly parent?: Entity, private readonly ownsHandle = true) { parent?.children.add(this); }
   protected ensureOpen(): void { if (this.closed) throw new Error('DDS entity is closed'); }
   close(): void {
     if (this.closed) return;
     for (const child of [...this.children]) child.close();
-    this.native.close(this.handle);
+    if (this.ownsHandle) this.native.close(this.handle);
     this.closed = true;
     this.parent?.children.delete(this);
   }
 }
+export abstract class Condition extends Entity {
+  private readonly sets = new Set<WaitSet>();
+  get triggered(): boolean { this.ensureOpen(); return this.native.trigger(this.handle); }
+  /** @internal */
+  connect(set: WaitSet, waitHandle: number, attach: boolean): void {
+    this.ensureOpen();
+    this.native.attach(waitHandle, this.handle, attach);
+    if (attach) this.sets.add(set);
+    else this.sets.delete(set);
+  }
+  override close(): void {
+    for (const set of this.sets) set.detach(this);
+    super.close();
+  }
+}
+export class GuardCondition extends Condition {
+  setTrigger(value = true): void {
+    this.ensureOpen();
+    this.native.trigger(this.handle, value);
+  }
+}
+export class ReadCondition<T> extends Condition {
+  constructor(native: Native, handle: number, parent: Entity,
+              private readonly active: () => boolean | undefined,
+              private readonly access: (max: number, take: boolean) => Sample<T>[]) {
+    super(native, handle, parent);
+  }
+  override get triggered(): boolean { this.ensureOpen(); return this.active() ?? super.triggered; }
+  readWithInfo(max = 32): Sample<T>[] { this.ensureOpen(); return this.access(max, false); }
+  takeWithInfo(max = 32): Sample<T>[] { this.ensureOpen(); return this.access(max, true); }
+  read(max = 32): T[] { return validValues(this.readWithInfo(max)); }
+  take(max = 32): T[] { return validValues(this.takeWithInfo(max)); }
+}
+function validValues<T>(samples: Sample<T>[]): T[] {
+  return samples.filter(s => s.info.validData).map(s => s.data!);
+}
+
+// DDS status IDs from dds.h. A status condition shares its endpoint's native handle.
+const statusBits = {
+  offeredDeadlineMissed: 1 << 1, requestedDeadlineMissed: 1 << 2,
+  offeredIncompatibleQos: 1 << 3, requestedIncompatibleQos: 1 << 4,
+  sampleLost: 1 << 5, sampleRejected: 1 << 6, dataAvailable: 1 << 8,
+  livelinessLost: 1 << 9, livelinessChanged: 1 << 10,
+  publicationMatched: 1 << 11, subscriptionMatched: 1 << 12
+};
+export type Status = keyof typeof statusBits;
+function statusMask(names: readonly Status[]): number {
+  if (!names.length) throw new TypeError('Expected at least one status');
+  return names.reduce((mask, name) => {
+    if (!Object.hasOwn(statusBits, name)) throw new TypeError('Unknown DDS status');
+    return mask | statusBits[name];
+  }, 0);
+}
+function statuses(bits: number): Status[] {
+  return (Object.keys(statusBits) as Status[]).filter(key => bits & statusBits[key]);
+}
+export class StatusCondition extends Condition {
+  constructor(native: Native, handle: number, parent: Entity, private readonly changesFor: (take: boolean) => number) {
+    super(native, handle, parent, false);
+  }
+  override get triggered(): boolean { return this.changes.length !== 0; }
+  get changes(): Status[] { this.ensureOpen(); return statuses(this.changesFor(false)); }
+  take(): Status[] { this.ensureOpen(); return statuses(this.changesFor(true)); }
+}
+
+export class WaitSet extends Entity {
+  private readonly attached = new Set<Condition>();
+  attach(condition: Condition): this {
+    this.ensureOpen();
+    if (!this.attached.has(condition)) {
+      condition.connect(this, this.handle, true);
+      this.attached.add(condition);
+    }
+    return this;
+  }
+  detach(condition: Condition): void {
+    this.ensureOpen();
+    if (this.attached.has(condition)) {
+      condition.connect(this, this.handle, false);
+      this.attached.delete(condition);
+    }
+  }
+  override close(): void {
+    for (const condition of this.attached) this.detach(condition);
+    super.close();
+  }
+  /** Level triggered. An empty set, timeout, cancellation or close returns []. */
+  async wait(timeoutMs = Infinity, signal?: AbortSignal): Promise<Condition[]> {
+    this.ensureOpen();
+    if (timeoutMs !== Infinity) integer(timeoutMs, 0, 2147483647, 'timeoutMs');
+    const deadline = performance.now() + timeoutMs;
+    while (!this.closed && this.attached.size && !signal?.aborted) {
+      const active = [...this.attached].filter(c => c.triggered);
+      const left = Math.ceil(deadline - performance.now());
+      if (active.length || left <= 0) return active;
+      // Bound worker occupancy and recheck cancellation and local predicates.
+      try { await this.native.wait(this.handle, Math.min(50, left)); }
+      catch (error) { if (!this.closed) throw error; }
+    }
+    return [];
+  }
+}
+
 /** Owns DDS entities in one domain. Close explicitly, preferably in a finally block. */
 export class DomainParticipant extends Entity {
+  createWaitSet(): WaitSet {
+    this.ensureOpen();
+    return new WaitSet(this.native, this.native.condition(this.handle, 'waitset'), this);
+  }
+  createGuardCondition(): GuardCondition {
+    this.ensureOpen();
+    return new GuardCondition(this.native, this.native.condition(this.handle, 'guard'), this);
+  }
   constructor(domainId = 0) {
     integer(domainId, 0, 232, 'domainId');
     const native = load();
@@ -211,16 +332,114 @@ export class Topic<T, K extends Partial<T> = Partial<T>> extends Entity {
     return new DataWriter(this.native, this.native.createWriter(this.handle, qos), this, this.type, qos.dataRepresentation ?? this.type.defaultRepresentation);
   }
   createReader(qos: Qos = {}): DataReader<T, K> {
-    this.ensureOpen(); checkQos(qos);
-    if (this.type.keyed && this.type.extensibility === 'mutable' && qos.typeConsistency?.preventTypeWidening)
-      throw new TypeError('Cyclone DDS 11.1 drops key-only notifications with preventTypeWidening on keyed mutable readers. Use disallow-coercion for exact matching.');
-    return new DataReader(this.native, this.native.createReader(this.handle, qos), this, this.type, qos.dataRepresentation);
+    this.ensureOpen();
+    checkReaderQos(this.type, qos);
+    return new DataReader(this.native, this.native.createReader(this.handle, qos), this, this.type, qos);
   }
+  createContentFilteredTopic(name: string, predicate: Predicate<T>): ContentFilteredTopic<T, K> {
+    this.ensureOpen();
+    if (!name || name.includes('\0') || typeof predicate !== 'function') throw TypeError('Expected filter name and predicate');
+    return new ContentFilteredTopic(this.native, this.handle, this, this.type, name, predicate);
+  }
+}
+export type Predicate<T> = (sample: Readonly<T>) => boolean;
+export class ContentFilteredTopic<T, K extends Partial<T> = Partial<T>> extends Entity {
+  constructor(native: Native, handle: number, parent: Topic<T, K>, readonly type: TypeSupport<T, K>,
+              readonly name: string, private readonly predicate: Predicate<T>) {
+    super(native, handle, parent, false);
+  }
+  createReader(qos: Qos = {}): DataReader<T, K> {
+    this.ensureOpen();
+    checkReaderQos(this.type, qos);
+    return new DataReader(this.native, this.native.createReader(this.handle, qos), this, this.type, qos, this.predicate);
+  }
+}
+function checkReaderQos(type: Pick<TypeSupport<unknown>, 'keyed' | 'extensibility'>, qos: Qos): void {
+  checkQos(qos);
+  if (type.keyed && type.extensibility === 'mutable' && qos.typeConsistency?.preventTypeWidening)
+    throw new TypeError('Cyclone DDS 11.1 drops key-only notifications with preventTypeWidening on keyed mutable readers. Use disallow-coercion for exact matching.');
 }
 abstract class Endpoint<T, K extends Partial<T> = Partial<T>> extends Entity {
   constructor(native: Native, handle: number, parent: Entity, protected readonly type: TypeSupport<T, K>,
               protected readonly representation = type.defaultRepresentation) {
     super(native, handle, parent);
+  }
+  private condition: StatusCondition | undefined;
+  private subscribed = 0;
+  private generation = 0;
+  private listenerMask = 0;
+  private callbacks: Partial<Record<Status, (endpoint: this) => void>> = {};
+  private readonly waiters = new Set<() => void>();
+  /** DDS provides one status condition per endpoint. Close it before replacing it. */
+  createStatusCondition(names: readonly Status[]): StatusCondition {
+    this.ensureOpen();
+    if (this.condition && this.children.has(this.condition)) throw Error('Status condition already exists');
+    const mask = statusMask(names);
+    this.native.status(this.handle, mask, 'enable');
+    return this.condition = new StatusCondition(this.native, this.handle, this, take => this.statusChanges(mask, take));
+  }
+  protected statusChanges(mask: number, take: boolean): number {
+    return this.native.status(this.handle, mask, take ? 'take' : 'read');
+  }
+  /** Replace the current listener. Call with no argument to stop delivery. */
+  setListener(listener?: Partial<Record<Status, (endpoint: this) => void>>): void {
+    this.ensureOpen();
+    const callbacks = { ...listener };
+    const keys = Object.keys(callbacks) as Status[];
+    const mask = keys.length ? statusMask(keys) : 0;
+    for (const key of keys) if (typeof callbacks[key] !== 'function') throw TypeError('Expected listener function');
+    if (mask) this.native.status(this.handle, mask, 'read');
+    this.subscribe(mask);
+    this.listenerMask = mask;
+    this.callbacks = callbacks;
+  }
+  private subscribe(mask = this.listenerMask): void {
+    if (this.waiters.size) mask |= statusBits.dataAvailable;
+    if (mask === this.subscribed || this.closed) return;
+    const generation = this.generation + 1;
+    let scheduled = false;
+    this.native.listen(this.handle, mask, () => {
+      // A listener can publish its next burst synchronously. Yield a loop
+      // turn so that draining the Node-API queue never starves timers or I/O.
+      if (scheduled || this.closed || generation !== this.generation) return;
+      scheduled = true;
+      setImmediate(() => {
+        scheduled = false;
+        if (this.closed || generation !== this.generation) return;
+        const callbacks = this.callbacks;
+        for (const wake of this.waiters) wake();
+        if (!this.listenerMask) return;
+        for (const key of statuses(this.statusChanges(this.listenerMask, true))) {
+          if (this.closed || this.callbacks !== callbacks) break;
+          callbacks[key]?.(this);
+        }
+      });
+    });
+    this.subscribed = mask;
+    this.generation = generation;
+  }
+  protected waitForData(signal?: AbortSignal, fallbackMs?: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        this.waiters.delete(finish);
+        signal?.removeEventListener('abort', finish);
+        clearTimeout(timer);
+        this.subscribe();
+        resolve();
+      };
+      this.waiters.add(finish);
+      try { this.subscribe(); }
+      catch (error) { this.waiters.delete(finish); reject(error); return; }
+      if (fallbackMs !== undefined) timer = setTimeout(finish, fallbackMs);
+      signal?.addEventListener('abort', finish, { once: true });
+      if (signal?.aborted || this.closed) finish();
+    });
+  }
+  override close(): void {
+    super.close();
+    this.callbacks = {};
+    for (const wake of this.waiters) wake();
   }
   /** Number of currently matched remote and local endpoints. */
   get matchedCount(): number { this.ensureOpen(); return this.native.matchedCount(this.handle); }
@@ -265,47 +484,90 @@ export class DataWriter<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
 }
 export interface SamplesOptions { signal?: AbortSignal; pollIntervalMs?: number; maxSamples?: number }
 export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T, K> {
-  private readonly stopped = new AbortController();
   override close(): void {
     super.close();
-    this.stopped.abort();
+    this.history = undefined;
   }
-  /** Includes invalid-data notifications for instance state transitions. */
-  takeWithInfo(maxSamples = 32): Sample<T>[] {
-    this.ensureOpen(); integer(maxSamples, 1, 65536, 'maxSamples');
-    return this.native.takeWithInfo(this.handle, maxSamples).map(({ data, info }) => ({
+  private history: LocalHistory<T> | undefined;
+  constructor(native: Native, handle: number, parent: Entity, type: TypeSupport<T, K>,
+              private readonly qos: Qos, predicate?: Predicate<T>) {
+    super(native, handle, parent, type, qos.dataRepresentation);
+    this.qos = { ...qos, ...(qos.resourceLimits && { resourceLimits: { ...qos.resourceLimits } }) };
+    if (predicate) this.history = new LocalHistory(type, qos, predicate);
+  }
+  private refresh(): void {
+    this.history!.fill(max => this.native.receive(this.handle, max, anyState, true, true));
+    this.ensureOpen();
+  }
+  protected override statusChanges(mask: number, take: boolean): number {
+    if (!this.history || !(mask & statusBits.dataAvailable)) return super.statusChanges(mask, take);
+    this.refresh();
+    const rest = mask & ~statusBits.dataAvailable;
+    return (rest ? super.statusChanges(rest, take) : 0) | (this.history.notify(take) ? statusBits.dataAvailable : 0);
+  }
+  createReadCondition(filter: StateFilter = {}): ReadCondition<T> {
+    return this.makeCondition(filter);
+  }
+  createQueryCondition(predicate: Predicate<T>, filter: StateFilter = {}): ReadCondition<T> {
+    this.ensureOpen();
+    if (typeof predicate !== 'function') throw TypeError('Expected query predicate');
+    stateMask(filter);
+    this.history ??= new LocalHistory(this.type, this.qos);
+    return this.makeCondition(filter, predicate);
+  }
+  private makeCondition(filter: StateFilter, predicate?: Predicate<T>): ReadCondition<T> {
+    this.ensureOpen();
+    const mask = stateMask(filter);
+    const handle = this.native.condition(this.handle, 'read', this.history ? anyState : mask);
+    return new ReadCondition(this.native, handle, this, () => {
+      if (!this.history) return undefined;
+      this.refresh();
+      return this.history.matches(mask, predicate);
+    }, (max, take) => this.access(max, take, mask, predicate));
+  }
+  private access(max: number, take: boolean, mask: number, predicate?: Predicate<T>): Sample<T>[] {
+    this.ensureOpen(); integer(max, 1, 65536, 'maxSamples');
+    if (this.history) {
+      this.refresh();
+      return this.history.access(max, take, mask, predicate);
+    }
+    return this.native.receive(this.handle, max, mask, take, true).map(({ data, info }) => ({
       data: data === undefined ? undefined : this.type.deserialize(data), info
     }));
   }
-  /** Returns valid data only. Use takeWithInfo for lifecycle notifications. */
-  take(maxSamples = 32): T[] {
-    this.ensureOpen(); integer(maxSamples, 1, 65536, 'maxSamples');
-    return this.native.take(this.handle, maxSamples).map(data => this.type.deserialize(data));
+  private values(max: number, take: boolean, filter: StateFilter): T[] {
+    this.ensureOpen(); integer(max, 1, 65536, 'maxSamples');
+    const mask = stateMask(filter);
+    if (this.history) return validValues(this.access(max, take, mask));
+    return this.native.receive(this.handle, max, mask, take, false).map(data => this.type.deserialize(data));
   }
-  /** Polls without blocking Node's event loop. Abort or break to end iteration. */
+  readWithInfo(maxSamples = 32, filter: StateFilter = {}): Sample<T>[] {
+    return this.access(maxSamples, false, stateMask(filter));
+  }
+  takeWithInfo(maxSamples = 32, filter: StateFilter = {}): Sample<T>[] {
+    return this.access(maxSamples, true, stateMask(filter));
+  }
+  read(maxSamples = 32, filter: StateFilter = {}): T[] { return this.values(maxSamples, false, filter); }
+  take(maxSamples = 32, filter: StateFilter = {}): T[] { return this.values(maxSamples, true, filter); }
+  /** Native notifications wake an idle iterator. An explicit poll interval adds a fallback. */
   async *samples(options: SamplesOptions = {}): AsyncIterableIterator<T> {
-    const interval = options.pollIntervalMs ?? 10;
-    integer(interval, 1, 2147483647, 'pollIntervalMs');
-    while (!this.closed && !options.signal?.aborted) {
-      for (const value of this.take(options.maxSamples)) {
-        if (this.closed || options.signal?.aborted) return;
+    const { signal, pollIntervalMs, maxSamples } = options;
+    if (pollIntervalMs !== undefined) integer(pollIntervalMs, 1, 2147483647, 'pollIntervalMs');
+    while (!this.closed && !signal?.aborted) {
+      // A keyed batch can consist solely of lifecycle messages with valid
+      // data still behind it. Keep draining before sleeping on a notification.
+      const keyed = this.type.keyed ? this.takeWithInfo(maxSamples) : undefined;
+      const batch = keyed ? validValues(keyed) : this.take(maxSamples);
+      if (!(keyed ?? batch).length) {
+        await this.waitForData(signal, pollIntervalMs);
+        continue;
+      }
+      for (const value of batch) {
+        if (this.closed || signal?.aborted) return;
         yield value;
       }
-      if (!this.closed && !options.signal?.aborted) {
-        await new Promise<void>(resolve => {
-          const signal = options.signal;
-          const finish = () => {
-            clearTimeout(timer);
-            signal?.removeEventListener('abort', finish);
-            this.stopped.signal.removeEventListener('abort', finish);
-            resolve();
-          };
-          const timer = setTimeout(finish, interval);
-          signal?.addEventListener('abort', finish, { once: true });
-          this.stopped.signal.addEventListener('abort', finish, { once: true });
-          if (signal?.aborted || this.stopped.signal.aborted) finish();
-        });
-      }
+      // A continuously full reader must still let timers and I/O run.
+      await new Promise<void>(resolve => setImmediate(resolve));
     }
   }
 }
