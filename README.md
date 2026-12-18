@@ -1,1 +1,325 @@
-# cyclonedds-ts
+# TypeScript Binding for Eclipse Cyclone DDS
+
+[![Website](https://img.shields.io/badge/web-cyclonedds.io-blue)](https://cyclonedds.io)
+[![Community](https://img.shields.io/badge/discord-join%20community-5865f2)](https://discord.gg/BkRYQPpZVV)
+
+The official native TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
+
+> **Experimental:** This binding is under active development.
+
+An initial implementation of a TypeScript language mapping for Cyclone DDS. It includes a C `idlts` backend for Cyclone's `idlc` compiler, a TypeScript XCDR1/XCDR2 serializer/deserializer, and a Node-API addon connected directly to Cyclone DDS's C core.
+
+The application data path is:
+
+```text
+IDL → Cyclone idlc frontend → C idlts backend → typed objects + serialization schema
+                    ↓
+TypeScript object → TypeScript CDR codec → Buffer
+                    ↓
+Node-API → custom ddsi_sertype / ddsi_serdata → Cyclone DDS C core → RTPS
+```
+
+Reception reverses that path. The addon uses `dds_create_topic_sertype`, `dds_writecdr`, and `dds_takecdr`. Serialization belongs to this language binding. It does not use the C++ wrapper, `idlc`-generated C structs, or JSON as the wire format. The native glue is written in C and C++, links only against `CycloneDDS::ddsc`, and never calls JavaScript from a DDS thread.
+
+## Repository layout
+
+The generator/runtime separation follows [cyclonedds-cxx](https://github.com/eclipse-cyclonedds/cyclonedds-cxx):
+
+```text
+src/
+  ddsts/                 TypeScript DDS API, CDR codec, and platform loader
+  ddsnode/               Native Node.js addon, built with CMake
+    src/                 Node-API bridge and Cyclone serialization adapter (C/C++)
+  idlts/                 C backend loaded by Cyclone idlc (-l ts)
+    src/                 AST-to-TypeScript/JavaScript generation in C
+    cli.mjs              npm launcher for idlc
+    Generate.cmake       idlts_generate() build helper
+examples/helloworld/      IDL, publisher, subscriber
+examples/electron/        Electron desktop chat, preload bridge, and Node.js peer
+test/                    Generator, wire-format, and native integration tests
+  interop/               Independent C peer for interoperability verification
+```
+
+## Install
+
+The npm distribution uses one public entry package with platform-specific native companions. Once the release packages have been published, install and generate types with:
+
+```sh
+npm install @cyclonedds/ts
+npx idlts MyTypes.idl -o generated
+```
+
+`@cyclonedds/ts` contains the JavaScript API, TypeScript declarations, CDR codec, and compiler launcher. npm selects a companion package for the installation machine:
+
+| Platform | Native package |
+|---|---|
+| macOS ARM64 | `@cyclonedds/ts-darwin-arm64` |
+| macOS x64 | `@cyclonedds/ts-darwin-x64` |
+| Linux ARM64, glibc | `@cyclonedds/ts-linux-arm64-gnu` |
+| Linux x64, glibc | `@cyclonedds/ts-linux-x64-gnu` |
+
+Each companion includes the Node-API addon, Cyclone DDS core and IDL libraries, the `idlc` executable, and the C TypeScript generator plugin. Shared-library paths are relocated within the package. End users do not need CMake, a C/C++ compiler, or a separate Cyclone DDS installation. No install scripts download binaries or compile source. Build tools remain development dependencies of this repository.
+
+All companion dependencies are pinned to the exact shared wrapper/core version, which is also checked by the loader. Keep npm optional dependencies enabled. Missing, incomplete, mismatched, and unsupported platform packages produce explicit errors. Windows and musl Linux prebuilds are not provided yet; source builds and explicit native path overrides remain available.
+
+Linux package metadata records the build host's glibc version as a conservative minimum, checked at runtime. Node-API version 8 is used. See the [Electron example](examples/electron/README.md) for a desktop integration and packaging walkthrough.
+
+The compiler runs on the development machine; the native runtime must match the deployment machine. Generated `.ts` and `.mjs` files are portable. For cross-platform deployment, install dependencies on the target platform rather than copying `node_modules` from the development machine. For a production install without compiler tools, a separate runtime-only distribution may be added later; the initial companion contains both.
+
+This repository now assembles and tests the package archives, but publishing to the npm registry is a separate release step. Local archives can be installed together before publication:
+
+```sh
+# Example for macOS ARM64; substitute the companion for your machine.
+npm install /path/to/cyclonedds-ts-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-ts-11.1.0.tgz
+```
+
+## Build from source
+
+Requirements: Node.js 20+, npm, CMake 3.20+, a C99/C++17 compiler, Node.js development headers, and the matching **Cyclone DDS C core with its IDL compiler and development libraries** (`BUILD_IDLC=ON`, `INSTALL_IDLC=ON`). Development targets the core's `master` branch. The C++ language wrapper is not needed.
+
+### Shared version policy
+
+The core and language wrappers share one numeric version. `package.json` is the version source for this wrapper; CMake reads it directly, and `package-lock.json` must match. This development checkout is version **11.1.0**, matching the current core `master` version.
+
+- **Development checkout:** build against Cyclone DDS `master`.
+- **Tagged release `X.Y.Z` (or `vX.Y.Z`):** the package version must be `X.Y.Z`, and build against core tag `X.Y.Z`. For example, a wrapper release `11.0.1` uses core `11.0.1`; it has no separate wrapper version number.
+- **Version mismatch:** stop the build. The addon and interoperability peer require the exact shared core version because the native serialization adapter uses internal core APIs.
+
+`scripts/core-ref.mjs` selects the core ref for branch, pull request, and tag builds. The script also detects local release tags at `HEAD`. When preparing a release, update the package version, exact optional platform dependency versions, and lockfile together to the core release version before tagging. Keep development's numeric version aligned when core `master` advances.
+
+For a release source archive without Git metadata, supply the release tag explicitly: use `node scripts/core-ref.mjs --tag 11.0.1` when selecting the core and `-DCYCLONEDDS_TS_RELEASE_TAG=11.0.1` when configuring CMake. The tag must match that archive's package version.
+
+From this repository, select the core branch or matching release tag and build it first:
+
+```sh
+CYCLONEDDS_CORE_REF=$(node scripts/core-ref.mjs)
+git clone --branch "$CYCLONEDDS_CORE_REF" --depth 1 https://github.com/eclipse-cyclonedds/cyclonedds.git /tmp/cyclonedds-core
+cmake -S /tmp/cyclonedds-core -B /tmp/cyclonedds-core-build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX=/tmp/cyclonedds-core-install \
+  -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF -DBUILD_DDSPERF=OFF \
+  -DBUILD_IDLC=ON -DINSTALL_IDLC=ON
+cmake --build /tmp/cyclonedds-core-build --parallel
+cmake --install /tmp/cyclonedds-core-build
+```
+
+Then, from this repository:
+
+```sh
+npm ci
+npm run build
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/tmp/cyclonedds-core-install \
+  -DNODE_INCLUDE_DIR=/absolute/path/to/node/include/node
+cmake --build build --parallel
+npm run generate:example
+```
+
+`NODE_INCLUDE_DIR` must contain `node_api.h`. Use your Node installation's development headers (for example `/usr/include/node` on many Linux systems); Node-API version 8 is used. On Windows also supply `-DNODE_LIBRARY=C:/path/to/node.lib`. macOS and Linux are the CI targets; Windows support has not been verified.
+
+Use a fresh build directory when switching core branches or versions so cached tools and libraries cannot come from a previous installation.
+
+Both `BUILD_DDSLIB` (Node addon) and `BUILD_IDLLIB` (IDL backend) default to `ON`. Set `-DBUILD_DDSLIB=OFF` to build only the generator; Node development headers are unnecessary in that configuration.
+
+The default addon location is `build/ddsts.node`. Set `CYCLONEDDS_TS_NATIVE` to an absolute `.node` file path if you build elsewhere. Keep Cyclone DDS's shared library available to the dynamic loader when deploying. Released platform packages bundle their required native binaries. Source builds use the matching core installation configured in CMake.
+
+## Generate an IDL mapping
+
+```idl
+module HelloWorld {
+  @final
+  struct Msg {
+    long userID;
+    string<256> message;
+    sequence<octet, 1024> payload;
+  };
+};
+```
+
+The primary compiler interface is the same as the other Cyclone language mappings:
+
+```sh
+idlc -l ts -o generated HelloWorld.idl
+```
+
+`idlc` loads `libcycloneddsidlts.so` on Linux, `libcycloneddsidlts.dylib` on macOS, or `cycloneddsidlts.dll` on Windows. This C backend links against `CycloneDDS::idl` and implements the compiler's `generate` and `generator_options` plugin entry points. Cyclone's frontend handles preprocessing, parsing, semantic checks, name resolution, annotations, and the AST. There is no separate JavaScript IDL parser and no intermediate C sample mapping.
+
+Install the plugin with CMake, then make its library directory discoverable to `idlc` (for example `LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` on macOS, or `PATH` on Windows):
+
+```sh
+cmake --install build --prefix /tmp/cyclonedds-ts-install
+# Linux; use DYLD_LIBRARY_PATH instead on macOS.
+export LD_LIBRARY_PATH="/tmp/cyclonedds-ts-install/lib:${LD_LIBRARY_PATH:-}"
+idlc -l ts -o generated examples/helloworld/HelloWorld.idl
+```
+
+An uninstalled plugin can also be selected by full path:
+
+```sh
+# Linux; substitute the .dylib or .dll filename on other platforms.
+idlc -l "$PWD/build/lib/libcycloneddsidlts.so" -o generated examples/helloworld/HelloWorld.idl
+```
+
+The npm executable `idlts` is a convenience launcher for this same native compiler. It selects the installed companion's bundled compiler and plugin. In a source checkout, a local CMake build takes precedence and the launcher reads `build/idlts-config.json` to select the matching `idlc` executable and backend. It also forwards `-I`, `-D`, and other `idlc` options:
+
+```sh
+node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated
+# Equivalent native import override:
+idlc -l ts -f ts-runtime=@cyclonedds/ts -o generated HelloWorld.idl
+```
+
+Set `CYCLONEDDS_IDLC` and `CYCLONEDDS_IDLTS_BACKEND` to explicit executable/library paths when needed, or set `CYCLONEDDS_IDLTS_CONFIG` to the configuration JSON from a custom build directory. Multi-configuration generators place it at `build/<configuration>/idlts-config.json`. The launcher's `--runtime <module>` translates to `idlc -f ts-runtime=<module>`.
+
+The backend emits `.ts` and `.mjs` mappings. TypeScript files contain types and typed serialization support; JavaScript projects can import the `.mjs` files directly. Compile generated `.ts` files alongside your sources. Module names are flattened with `_` for exported identifiers (`HelloWorld_Msg`, `HelloWorld_MsgType`); DDS type names remain scoped (`HelloWorld::Msg`). Included declarations are emitted into the same mapping, so it is self-contained. Constants can be used in bounds and expressions; exporting constants as TypeScript values is not implemented yet. Schema fingerprints are computed from the generated type name and schema by the runtime.
+
+The installed CMake package exposes the same generic driver integration used by the C++ mapping:
+
+```cmake
+find_package(CycloneDDS-TS 11.1.0 EXACT REQUIRED)
+idlts_generate(TARGET message_types
+  FILES "${CMAKE_CURRENT_SOURCE_DIR}/HelloWorld.idl"
+  OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+```
+
+Supply the installation prefixes of both the core and this wrapper in `CMAKE_PREFIX_PATH`. Alternatively include `src/idlts/Generate.cmake` directly and set `IDLTS_BACKEND` to a built plugin library. `idlts_generate()` calls Cyclone's `idlc_generate_generic()` with the TypeScript backend and `.ts`/`.mjs` suffixes. It accepts `INCLUDES`, `DEFINES`, `FEATURES`, `WARNINGS`, `BASE_DIR`, `DEFAULT_EXTENSIBILITY`, `RUNTIME`, and additional file `DEPENDS`. Add included IDL files to `DEPENDS` when changes should trigger regeneration. It defaults to final extensibility. Build `message_types_generate` to generate files, or link the `message_types` interface target to a CMake consumer. In this repository, `cmake --build build --target helloworld_types_generate` generates the example mappings.
+
+## Use from Node.js
+
+Use the main npm package or the local package archives described above. A local source checkout can also be linked after building it, for example `npm install /absolute/path/to/cyc-ts`.
+
+```ts
+import { DomainParticipant } from '@cyclonedds/ts';
+import { HelloWorld_MsgType } from './generated/HelloWorld.js';
+
+const participant = new DomainParticipant(0);
+try {
+  const topic = participant.createTopic('HelloWorld', HelloWorld_MsgType);
+  const qos = { reliability: 'reliable', historyDepth: 8 } as const;
+  const reader = topic.createReader(qos);
+  const writer = topic.createWriter(qos);
+
+  writer.write({ userID: 1, message: 'Hello from Node.js', payload: [1, 2, 3] });
+
+  for await (const sample of reader.samples({ signal: AbortSignal.timeout(10_000) })) {
+    console.log(sample.message);
+    break;
+  }
+} finally {
+  participant.close();
+}
+```
+
+`write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` polls using timers (10 ms by default), supports cancellation, and does not block Node while waiting. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms when reliability is explicitly set).
+
+Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. Use `try/finally` for deterministic cleanup. Endpoint QoS currently exposes reliability, volatile/transient-local durability, keep-last history depth, and data representation; omitted settings use Cyclone's defaults.
+
+Run the example in two terminals, starting the subscriber first:
+
+```sh
+node examples/helloworld/subscriber.mjs
+node examples/helloworld/publisher.mjs
+```
+
+Cyclone's normal configuration mechanism, including `CYCLONEDDS_URI`, applies. Separate processes must share a DDS domain and have working discovery/network configuration.
+
+## Electron integration example
+
+The [Electron chat example](examples/electron/README.md) keeps DDS in the main process and exposes publishing and subscriptions through a sandboxed preload bridge. It includes a browser-only UI, a separate Node.js peer, automated UI/IPC/DDS checks, and a self-contained packaging script.
+
+After building this repository, use Node.js 22.12+ to run:
+
+```sh
+cd examples/electron
+npm ci
+npm run setup:electron
+npm start
+```
+
+Start a second app instance or `npm run peer` to exchange DDS messages. See the example README for configuration, native binary packaging, and testing instructions.
+
+## XCDR2 and extensible types
+
+The generator preserves the IDL extensibility, member IDs (including `@id` and `@autoid(HASH)`), `@must_understand`, and allowed data representations resolved by Cyclone's frontend.
+
+| Type graph | Supported representations | Default writer representation |
+|---|---|---|
+| Final types only | XCDR1 and XCDR2, subject to IDL restrictions | XCDR1 when allowed |
+| Contains appendable or mutable types | XCDR2 | XCDR2 |
+
+```idl
+@appendable
+struct Reading {
+  long sensor;
+  double temperature;
+};
+
+@mutable
+struct Status {
+  @id(10) long sensor;
+  @id(30) string message;
+  @id(50) @must_understand boolean valid;
+};
+```
+
+Generate these normally with `idlc -l ts` or `npx idlts`. Mutable members are matched by their resolved IDs rather than declaration order. Unknown members without `must_understand` are skipped; absent members receive their DDS zero defaults. Unknown `must_understand` members and missing known non-optional `must_understand` members reject the sample. Appendable readers skip trailing fields from newer writers and default missing trailing fields from older writers. Malformed delimiters, member lengths, and duplicate mutable IDs are rejected.
+
+Select XCDR2 explicitly for a final type's writer with:
+
+```ts
+const writer = topic.createWriter({ reliability: 'reliable', dataRepresentation: 'xcdr2' });
+const reader = topic.createReader({ reliability: 'reliable' });
+```
+
+Readers accept all representations supported by their type unless `dataRepresentation` restricts them to one. Writers select one representation, and `write()` uses the matching TypeScript serializer. Unsupported choices fail when the endpoint is created. For direct serialization, `TypeSupport.serialize(value, { representation: 'xcdr2', endianness: 'big' })` selects both explicitly; deserialization detects them from the encapsulation header.
+
+This covers the supported unkeyed struct and collection mappings. Optional members, unions, and automatic XTypes discovery/type validation remain outside the current implementation.
+
+## Initial scope
+
+Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable unkeyed structs, nested struct references, booleans, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
+
+The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
+
+Not yet implemented: keys and instance lifecycle operations, XCDR1 appendable/mutable encoding, enums/unions/typedefs, exported constant values, struct inheritance, optional/external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. Discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Peers requiring XTypes validation will need the future type-discovery implementation.
+
+This is an initial implementation, not a production-complete DDS API. Next steps are keyed instance support, generated XTypes metadata, broader IDL coverage, and native event-driven receive notifications.
+
+## Verification
+
+Build the native backend first using the build instructions above. Generator tests invoke the real Cyclone `idlc` and C plugin.
+
+```sh
+npm test
+npm run test:integration
+
+# Build an independent peer with Cyclone's C generator, used only as a test oracle.
+cmake -S test/interop -B build/interop \
+  -DCMAKE_PREFIX_PATH=/tmp/cyclonedds-core-install
+cmake --build build/interop --parallel
+DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
+  DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer" npm run test:integration
+```
+
+Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` adds XCDR2 round trips for final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
+
+## Assemble npm releases
+
+After building the core and wrapper in Release mode, generate a native companion for the current machine:
+
+```sh
+npm run package:platform -- \
+  --artifacts build/native-artifacts-Release.json \
+  --core-source /path/to/cyclonedds
+npm run test:package
+```
+
+Linux packaging requires `patchelf`; macOS uses `otool`, `install_name_tool`, and ad-hoc `codesign`. The assembler verifies versions and binary architectures, copies the runtime/compiler dependencies and core notices, and replaces build-machine library paths with package-relative paths. It rejects unbundled dependencies other than supported system libraries. The input core source tree must match the build version so its license and notices can be included.
+
+The companion is staged under `build/npm/<platform>`. `test:package` produces main and companion `.tgz` archives under `build/packages`, serves a temporary local registry, and installs only the main archive in a fresh project. It checks that npm downloads only the matching companion, then exercises the bundled compiler, generated mapping, and native DDS delivery without source-tree paths or system Cyclone configuration.
+
+Before publishing, run the package smoke tests on all four supported platform and architecture combinations. Publish all companion archives for a release before publishing the main package so every supported installation platform has its exact-version dependency available. Scoped packages must be published with public access, for example `npm publish <archive.tgz> --access public`.
+
+## License
+
+The binding is available under the Eclipse Public License v2.0 or the Eclipse Distribution License v1.0 (BSD-3-Clause). See [LICENSE](LICENSE). Cyclone DDS is a separate dependency with its own licenses.

@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// Installs only local tarballs, then checks the distribution outside the source tree.
+import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import assert from 'node:assert/strict';
+import { platformKey } from '../dist/platform.js';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const options = {};
+for (let i = 2; i < process.argv.length; i += 2) {
+  if (!['--platform-dir', '--out'].includes(process.argv[i]) || !process.argv[i + 1]) throw new Error('Usage: test-package.mjs [--platform-dir directory] [--out archive-directory]');
+  options[process.argv[i]] = resolve(process.argv[i + 1]);
+}
+const platformDir = options['--platform-dir'] ?? join(root, 'build/npm', platformKey());
+const output = options['--out'] ?? join(root, 'build/packages');
+await mkdir(output, { recursive: true });
+const platform = JSON.parse(await readFile(join(platformDir, 'package.json'), 'utf8'));
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+if (pkg.optionalDependencies[platform.name] !== platform.version) throw new Error('Platform package version is not pinned by the main package');
+const env = { ...process.env };
+for (const key of Object.keys(env)) if (key.startsWith('CYCLONEDDS_') || ['DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'LD_LIBRARY_PATH'].includes(key)) delete env[key];
+const temp = await mkdtemp(join(tmpdir(), 'ddsts-package-'));
+try {
+  const npm = (args, cwd = root) => process.env.npm_execpath
+    ? execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    : execFileSync('npm', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const pack = directory => {
+    const result = JSON.parse(npm(['pack', directory, '--ignore-scripts', '--json', '--pack-destination', output, '--cache', join(temp, 'pack-cache')]));
+    return join(output, result[0].filename);
+  };
+  const platformArchive = pack(platformDir), mainArchive = pack(root);
+  await writeFile(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+  // A local registry serves the candidate packages. Installing only the main tarball
+  // must download exactly the package matching this machine, without public network access.
+  const definitions = JSON.parse(await readFile(join(root, 'npm/platforms.json'), 'utf8'));
+  const archiveBytes = await readFile(platformArchive);
+  const integrity = 'sha512-' + createHash('sha512').update(archiveBytes).digest('base64');
+  const downloads = [];
+  const server = createServer((request, response) => {
+    const path = decodeURIComponent(request.url.split('?')[0]);
+    if (path.startsWith('/tar/')) {
+      downloads.push(path);
+      if (path !== `/tar/${platform.cyclonedds.platform}.tgz`) { response.writeHead(404).end(); return; }
+      response.writeHead(200, { 'Content-Type': 'application/octet-stream' }); response.end(archiveBytes); return;
+    }
+    const entry = Object.entries(definitions).find(([, value]) => value.name === path.slice(1));
+    if (!entry) { response.writeHead(404).end(); return; }
+    const [key, definition] = entry;
+    const candidate = { name: definition.name, version: pkg.version, os: [definition.os], cpu: [definition.cpu],
+      ...(definition.libc ? { libc: definition.libc } : {}),
+      dist: { tarball: `${registry}/tar/${key}.tgz`, integrity } };
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ name: definition.name, 'dist-tags': { latest: pkg.version }, versions: { [pkg.version]: candidate } }));
+  });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const registry = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--include=optional', '--fetch-retries=0', '--fetch-timeout=10000', '--registry', registry, `--@cyclonedds:registry=${registry}`, '--cache', join(temp, 'install-cache'), mainArchive];
+    await new Promise((resolve, reject) => {
+      const child = process.env.npm_execpath ? spawn(process.execPath, [process.env.npm_execpath, ...args], { cwd: temp, env, timeout: 30000 })
+        : spawn('npm', args, { cwd: temp, env, timeout: 30000 });
+      let output = ''; child.stdout.on('data', data => { output += data; }); child.stderr.on('data', data => { output += data; });
+      child.on('error', reject); child.on('exit', code => code === 0 ? resolve() : reject(new Error(output)));
+    });
+  } finally { await new Promise(resolve => server.close(resolve)); }
+  assert.deepEqual(downloads, [`/tar/${platform.cyclonedds.platform}.tgz`], 'npm must download only the matching optional platform dependency');
+  const installedMain = JSON.parse(await readFile(join(temp, 'node_modules/@cyclonedds/ts/package.json'), 'utf8'));
+  if (installedMain.dependencies && Object.keys(installedMain.dependencies).length) throw new Error('Main package unexpectedly requires build-time dependencies');
+  await writeFile(join(temp, 'Message.idl'), '@mutable struct Message { @id(9) long id; @id(2) string text; };\n');
+  // This launcher must discover the bundled compiler and backend with no installed core.
+  execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
+  // The bundled idlc also retains its standard -l ts interface.
+  const tools = join(temp, 'node_modules', ...platform.name.split('/'));
+  const variable = process.platform === 'darwin' ? 'DYLD_LIBRARY_PATH' : 'LD_LIBRARY_PATH';
+  execFileSync(join(tools, 'bin/idlc'), ['-l', 'ts', '-o', 'direct', 'Message.idl'], { cwd: temp, env: { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
+  await writeFile(join(temp, 'smoke.mjs'), `
+import assert from 'node:assert/strict';
+import { DomainParticipant } from '@cyclonedds/ts';
+import { MessageType } from './generated/Message.mjs';
+const participant = new DomainParticipant();
+try {
+  const topic = participant.createTopic('DDSTS_Package_' + process.pid, MessageType);
+  const reader = topic.createReader({ reliability: 'reliable' });
+  const writer = topic.createWriter({ reliability: 'reliable' });
+  const value = { id: 42, text: 'self-contained npm package' };
+  let received;
+  const deadline = Date.now() + 10000;
+  while (!received && Date.now() < deadline) {
+    writer.write(value);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    received = reader.take()[0];
+  }
+  assert.deepEqual(received, value);
+} finally { participant.close(); }
+`);
+  execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, env, stdio: 'pipe', timeout: 20000 });
+  console.log(`Verified automatic npm platform selection, isolated installation, bundled idlc -l ts, generated mappings, and DDS delivery for ${platform.name}@${platform.version}`);
+  console.log(JSON.stringify({ mainArchive, platformArchive }));
+} finally { await rm(temp, { recursive: true, force: true }); }

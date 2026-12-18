@@ -1,0 +1,41 @@
+module Xcdr {
+  @final struct Point { octet tag; long long serial; double amount; };
+  @final struct Plain { octet tag; long long serial; double amount; sequence<long long, 8> numbers; };
+  @appendable struct App {
+    long id;
+    string<64> text;
+    Point point;
+    sequence<string<32>, 8> labels;
+    sequence<Point, 4> points;
+    string<16> names[2];
+#ifdef C_PEER_EVOLVED
+    long added;
+#endif
+  };
+  @mutable struct Mut {
+#ifdef C_PEER_EVOLVED
+    @id(23) sequence<long long, 8> wide;
+#endif
+    @id(9) long id;
+    @id(3) string<64> text;
+    @id(17) Point point;
+    @id(18) long long serial;
+    @id(22) sequence<long, 8> values;
+#ifndef C_PEER_EVOLVED
+    @id(23) sequence<long long, 8> wide;
+#endif
+    @id(42) sequence<octet, 8> raw;
+    @id(44) short small;
+    @id(55) @must_understand boolean required;
+    @id(91) App app;
+#ifdef C_PEER_EVOLVED
+    @id(120) long future;
+#endif
+  };
+  @final struct Nested {
+    octet tag;
+    App app;
+    Mut mut;
+    sequence<sequence<long, 4>, 4> lists;
+  };
+};

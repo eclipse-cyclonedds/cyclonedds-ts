@@ -1,0 +1,31 @@
+{
+  "name": "cyclonedds-electron-example",
+  "productName": "Cyclone DDS Chat",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.js",
+  "description": "Electron main-process integration with native Cyclone DDS TypeScript bindings",
+  "license": "(EPL-2.0 OR BSD-3-Clause)",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "generate": "idlts Chat.idl -o generated",
+    "build": "npm run generate && tsc -p tsconfig.json",
+    "start": "npm run build && node scripts/run-electron.mjs",
+    "peer": "npm run build && node dist/peer.js",
+    "test": "npm run build && node scripts/smoke.mjs",
+    "package": "npm run build && node scripts/package.mjs",
+    "setup:electron": "install-electron"
+  },
+  "dependencies": {
+    "@cyclonedds/ts": "file:../.."
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "@electron/packager": "20.3.0",
+    "typescript": "^5.7.0",
+    "@types/node": "^22.0.0"
+  }
+}

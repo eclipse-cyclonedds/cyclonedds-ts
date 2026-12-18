@@ -1,0 +1,6 @@
+if(BUILD_DDSLIB)
+  add_subdirectory(ddsnode)
+endif()
+if(BUILD_IDLLIB)
+  add_subdirectory(idlts)
+endif()

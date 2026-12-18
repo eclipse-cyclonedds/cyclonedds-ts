@@ -1,0 +1,5 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(CycloneDDS @PROJECT_VERSION@ EXACT)
+include("${CMAKE_CURRENT_LIST_DIR}/CycloneDDS-TSTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/idlts/Generate.cmake")

@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createTypeSupport } from '../dist/index.js';
+const struct = fields => ({ kind: 'struct', fields: Object.entries(fields).map(([name, type]) => ({ name, type })) });
+const type = schema => createTypeSupport('Test', '0'.repeat(64), schema);
+test('XCDR1 golden bytes: encapsulation, payload alignment, and string terminator', () => {
+  const support = type(struct({ a: { kind: 'uint8' }, b: { kind: 'uint32' }, c: { kind: 'string' } }));
+  const value = { a: 7, b: 0x12345678, c: 'Hi' };
+  const bytes = support.serialize(value);
+  assert.equal(bytes.toString('hex'), '00010000070000007856341203000000486900');
+  assert.deepEqual(support.deserialize(bytes), value);
+});
+test('big endian peer data and 64-bit alignment relative to encapsulation', () => {
+  const support = type(struct({ a: { kind: 'uint8' }, b: { kind: 'uint64' } }));
+  const bytes = Buffer.from('0000000001000000000000000123456789abcdef', 'hex');
+  assert.deepEqual(support.deserialize(bytes), { a: 1, b: 0x0123456789abcdefn });
+  assert.equal(support.serialize({ a: 1, b: 0xffffffffffffffffn }).length, 20);
+});
+test('nested structs, bounded sequences, fixed arrays, Unicode, and growth', () => {
+  const support = type(struct({ items: { kind: 'sequence', bound: 2, element: struct({ s: { kind: 'string' }, n: { kind: 'int64' } }) },
+    fixed: { kind: 'array', length: 3, element: { kind: 'int16' } } }));
+  const value = { items: [{ s: 'ä😀'.repeat(200), n: -(2n ** 63n) }], fixed: [-32768, 0, 32767] };
+  assert.deepEqual(support.deserialize(support.serialize(value)), value);
+});
+test('all numeric and boolean primitives round trip', () => {
+  const values = { boolean: true, int8: -128, uint8: 255, int16: -32768, uint16: 65535,
+    int32: -2147483648, uint32: 4294967295, int64: -(1n << 63n), uint64: (1n << 64n) - 1n, float32: 1.25, float64: Math.PI };
+  const support = type(struct(Object.fromEntries(Object.keys(values).map(kind => [kind, { kind }]))));
+  assert.deepEqual(support.deserialize(support.serialize(values)), values);
+});
+test('invalid values cannot be silently truncated or coerced', () => {
+  for (const [kind, value] of [['uint8', 256], ['int16', 1.5], ['uint64', 1], ['int64', 1n << 63n],
+    ['boolean', 1], ['float32', 1e100], ['float64', NaN]]) {
+    assert.throws(() => type({ kind }).serialize(value));
+  }
+  const support = type({ kind: 'string', bound: 2 });
+  for (const s of ['abc', 'a\0', '\ud800']) assert.throws(() => support.serialize(s));
+  assert.throws(() => type({ kind: 'array', length: 2, element: { kind: 'int32' } }).serialize([1]));
+});
+test('truncated, invalid encapsulation and oversized collections are rejected', () => {
+  const support = type(struct({ s: { kind: 'string' } }));
+  const bytes = support.serialize({ s: 'hello' });
+  for (let n = 0; n < bytes.length; n++) assert.throws(() => support.deserialize(bytes.subarray(0, n)));
+  assert.throws(() => support.deserialize(Buffer.from('00070000', 'hex')));
+  assert.throws(() => type({ kind: 'sequence', element: { kind: 'uint8' } }).deserialize(Buffer.from('00010000ffffffff', 'hex')));
+  assert.throws(() => type({ kind: 'boolean' }).deserialize(Buffer.from('0001000002', 'hex')));
+});
+test('schema mutation cannot change an existing type support', () => {
+  const schema = struct({ n: { kind: 'int32' } });
+  const support = type(schema);
+  schema.fields[0].type.kind = 'string';
+  assert.deepEqual(support.deserialize(support.serialize({ n: 42 })), { n: 42 });
+});
+test('IDL member names cannot mutate decoded object prototypes', () => {
+  const support = type(struct({ ['__proto__']: { kind: 'int32' }, constructor: { kind: 'string' } }));
+  const value = JSON.parse('{"__proto__":42,"constructor":"data"}');
+  const decoded = support.deserialize(support.serialize(value));
+  assert.equal(Object.getPrototypeOf(decoded), Object.prototype);
+  assert.equal(Object.hasOwn(decoded, '__proto__'), true);
+  assert.deepEqual(decoded, value);
+});

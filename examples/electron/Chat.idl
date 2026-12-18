@@ -1,0 +1,9 @@
+module ElectronChat {
+  @appendable
+  struct Message {
+    string<64> sender;
+    long seqNo;
+    double sentAt;
+    string<256> text;
+  };
+};

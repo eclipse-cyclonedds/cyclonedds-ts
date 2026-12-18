@@ -1,0 +1,45 @@
+{
+  "name": "@cyclonedds/ts",
+  "version": "11.1.0",
+  "description": "Native TypeScript bindings for Eclipse Cyclone DDS, built for Node.js applications.",
+  "type": "module",
+  "license": "(EPL-2.0 OR BSD-3-Clause)",
+  "engines": {
+    "node": ">=20"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "idlts": "src/idlts/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "npm/platforms.json",
+    "src/idlts/cli.mjs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
+    "test:integration": "npm run build && npm run generate:example && npm run generate:xcdr-test && node --test test/integration.mjs test/xcdr-integration.mjs",
+    "package:platform": "node scripts/package-platform.mjs",
+    "test:package": "node scripts/test-package.mjs",
+    "prepack": "npm run build",
+    "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "node-addon-api": "^8.0.0"
+  },
+  "optionalDependencies": {
+    "@cyclonedds/ts-darwin-arm64": "11.1.0",
+    "@cyclonedds/ts-darwin-x64": "11.1.0",
+    "@cyclonedds/ts-linux-arm64-gnu": "11.1.0",
+    "@cyclonedds/ts-linux-x64-gnu": "11.1.0"
+  }
+}

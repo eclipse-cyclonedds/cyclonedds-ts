@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+*.node
+examples/*/generated/
+.DS_Store
+test/.idlts-*/
+*.tgz
+examples/electron/out/

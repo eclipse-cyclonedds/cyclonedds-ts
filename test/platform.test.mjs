@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, mkdir, writeFile, copyFile, rm, realpath } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { platformKey, platformPackageName, validateNativePackage } from '../dist/platform.js';
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+const platforms = JSON.parse(readFileSync(new URL('../npm/platforms.json', import.meta.url)));
+test('main package pins every supported native package to the shared version', () => {
+  assert.deepEqual(pkg.optionalDependencies, Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version])));
+  assert.equal(pkg.dependencies, undefined);
+  for (const key of Object.keys(platforms)) assert.equal(platformPackageName(key), platforms[key].name);
+});
+test('platform selection distinguishes CPU architectures and Linux libc', () => {
+  assert.equal(platformKey('linux', 'arm64', 'gnu'), 'linux-arm64-gnu');
+  assert.equal(platformKey('darwin', 'x64'), 'darwin-x64');
+  assert.throws(() => platformPackageName(platformKey('linux', 'x64', 'musl')), /No prebuilt/);
+  assert.throws(() => platformPackageName('win32-x64'), /Build from source/);
+});
+test('native package and core versions must match the main package', () => {
+  const key = 'darwin-arm64';
+  const metadata = { name: platforms[key].name, version: pkg.version, cyclonedds: { platform: key, coreVersion: pkg.version } };
+  assert.doesNotThrow(() => validateNativePackage(metadata, key, pkg.version));
+  assert.throws(() => validateNativePackage({ ...metadata, version: '0.0.0' }, key, pkg.version), /version mismatch/);
+  assert.throws(() => validateNativePackage({ ...metadata, cyclonedds: { ...metadata.cyclonedds, coreVersion: '0.0.0' } }, key, pkg.version), /version mismatch/);
+  assert.throws(() => validateNativePackage(metadata, 'darwin-x64', pkg.version), /Incorrect/);
+});
+test('missing and incomplete platform packages produce actionable errors', async t => {
+  // Exercise package discovery even when the caller uses a custom CMake build.
+  for (const key of ['CYCLONEDDS_TS_NATIVE', 'CYCLONEDDS_IDLC', 'CYCLONEDDS_IDLTS_BACKEND', 'CYCLONEDDS_IDLTS_CONFIG']) {
+    const value = process.env[key];
+    if (value !== undefined) {
+      delete process.env[key];
+      t.after(() => { process.env[key] = value; });
+    }
+  }
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'ddsts-loader-')));
+  try {
+    await mkdir(join(dir, 'dist')); await mkdir(join(dir, 'npm'));
+    await copyFile(new URL('../dist/platform.js', import.meta.url), join(dir, 'dist/platform.js'));
+    await writeFile(join(dir, 'package.json'), JSON.stringify({ type: 'module', version: pkg.version }));
+    await writeFile(join(dir, 'npm/platforms.json'), JSON.stringify(platforms));
+    const loader = await import(pathToFileURL(join(dir, 'dist/platform.js')));
+    const key = platformKey();
+    if (!platforms[key]) return;
+    assert.throws(() => loader.resolveNative(), /optional dependencies enabled/);
+    const nativeRoot = join(dir, 'node_modules', ...platforms[key].name.split('/')); await mkdir(nativeRoot, { recursive: true });
+    await writeFile(join(nativeRoot, 'package.json'), JSON.stringify({ name: platforms[key].name, version: pkg.version,
+      cyclonedds: { platform: key, coreVersion: pkg.version, native: 'missing.node', idlc: 'bin/idlc', backend: 'lib/ts' } }));
+    assert.throws(() => loader.resolveNative(), /Incomplete/);
+    // A local source build must take precedence over an installed prebuild.
+    await mkdir(join(dir, 'build'));
+    const localNative = join(dir, 'build/ddsts.node'); await writeFile(localNative, 'fixture');
+    const tools = { idlc: join(dir, 'source-idlc'), backend: join(dir, 'source-backend') };
+    await writeFile(join(dir, 'build/idlts-config.json'), JSON.stringify(tools));
+    assert.equal(loader.resolveNative(), localNative);
+    assert.deepEqual(loader.resolveCompiler(), tools);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
