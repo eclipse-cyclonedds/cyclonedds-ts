@@ -486,6 +486,14 @@ DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
 
 The integration suite checks strict and assignable type matching, same-name schema conflicts, name-only peers, partition wildcards, deadline and latency incompatibility, ownership, history, liveliness and time-based filtering. Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` checks enums, typedefs, unions and optional members in both XCDR1 and XCDR2, plus XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
 
+## Quality assurance
+
+After building the native wrapper, run `npm run test:stress` for repeated
+DDS delivery and teardown, or `npm run test:fuzz` for seeded serialization
+checks. The [testing guide](docs/manual/testing.rst) explains how to replay
+a seed, run Valgrind with `npm run test:leaks` and set up an independent
+Cyclone DDS Python peer for `npm run test:python`.
+
 ## Manual and benchmarks
 
 The [TypeScript manual](docs/manual/index.rst) follows the Cyclone DDS Sphinx layout.

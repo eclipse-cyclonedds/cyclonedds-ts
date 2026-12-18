@@ -57,9 +57,11 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
         typeConsistency: { kind: evolved ? 'allow-coercion' : 'disallow-coercion', forceTypeValidation: true } });
       const strict = evolved && back.createReader({ dataRepresentation: representation,
         typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
-      let result; const end = Date.now() + 15000;
+      let result, sample; const end = Date.now() + 15000;
       while (!result && Date.now() < end) {
-        writer.write(value); await sleep(100); result = reader.take()[0];
+        writer.write(value); await sleep(100);
+        sample = reader.takeWithInfo().find(s => s.info.validData);
+        result = sample?.data;
         if (exited && !result) break;
       }
       if (strict) {
@@ -68,6 +70,8 @@ for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) 
       }
       assert.deepEqual(result, expected, stderr || 'No C peer reply');
       if (mode === 'keyed') {
+        assert.equal(reader.lookupInstance(value), sample.info.instanceHandle);
+        assert.equal(reader.lookupInstance({ ...value, sensor: 4 }), undefined);
         writer.dispose({ sensor: value.sensor, site: value.site });
         let event;
         while (!event && Date.now() < end) {

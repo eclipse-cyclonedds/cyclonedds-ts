@@ -1,0 +1,12 @@
+# Memcheck sees V8 inspecting uninitialised stack slots while tracing
+# conservative roots. Suppress only conditional branches in these scanners.
+{
+   v8-typed-stack-roots
+   Memcheck:Cond
+   fun:*TypedFrame*Iterate*
+}
+{
+   v8-conservative-stack-roots
+   Memcheck:Cond
+   fun:*IteratePointersInStack*
+}
