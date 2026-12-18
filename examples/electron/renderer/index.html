@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Cyclone DDS Chat</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body data-connection="connecting">
+  <main>
+    <header>
+      <div><p class="eyebrow">ELECTRON + CYCLONE DDS</p><h1>A shared conversation.</h1><p class="subtitle">Native DDS messaging, connected to your desktop.</p></div>
+      <span id="connection" role="status">Connecting…</span>
+    </header>
+    <section class="details" aria-label="DDS connection">
+      <div><span>DOMAIN</span><strong id="domain">—</strong></div>
+      <div><span>TOPIC</span><strong id="topic">—</strong></div>
+      <div><span>THIS PEER</span><strong id="sender">—</strong></div>
+    </section>
+    <section class="conversation" aria-labelledby="messages-title">
+      <div class="section-heading"><h2 id="messages-title">Messages</h2><span id="count">0 received</span></div>
+      <p id="empty">Send a message to see it arrive through DDS. Open a second instance or start the Node.js peer to join the conversation.</p>
+      <ol id="messages" aria-live="polite" aria-relevant="additions"></ol>
+    </section>
+    <form id="publish-form">
+      <label for="message">Your message</label>
+      <div class="composer"><input id="message" name="message" placeholder="Hello from Electron…" autocomplete="off" maxlength="256" disabled><button id="publish" type="submit" disabled>Publish message <span aria-hidden="true">↗</span></button></div>
+      <div class="form-footer"><span id="hint">Sent through the native DDS writer using XCDR2.</span><span id="bytes">0 / 256 bytes</span></div>
+    </form>
+    <p id="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

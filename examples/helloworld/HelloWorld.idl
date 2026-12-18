@@ -1,0 +1,8 @@
+module HelloWorld {
+  @final
+  struct Msg {
+    long userID;
+    string<256> message;
+    sequence<octet, 1024> payload;
+  };
+};

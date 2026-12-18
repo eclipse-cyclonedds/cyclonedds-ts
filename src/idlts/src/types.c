@@ -1,0 +1,219 @@
+#include "generator.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_OUTPUT (16u * 1024u * 1024u)
+#define MAX_DEPTH 128u
+
+void ts_append(ts_buffer_t *b, const char *format, ...) {
+  if (b->status) return;
+  va_list args, copy;
+  va_start(args, format); va_copy(copy, args);
+  int count = vsnprintf(NULL, 0, format, copy); va_end(copy);
+  if (count < 0 || (size_t)count > MAX_OUTPUT - b->size) {
+    b->status = IDL_RETCODE_OUT_OF_RANGE; va_end(args); return;
+  }
+  size_t needed = b->size + (size_t)count + 1;
+  if (needed > b->capacity) {
+    size_t capacity = b->capacity ? b->capacity * 2 : 256;
+    if (capacity < needed) capacity = needed;
+    char *data = realloc(b->data, capacity);
+    if (!data) { b->status = IDL_RETCODE_NO_MEMORY; va_end(args); return; }
+    b->data = data; b->capacity = capacity;
+  }
+  vsnprintf(b->data + b->size, b->capacity - b->size, format, args);
+  b->size += (size_t)count; va_end(args);
+}
+void ts_quote(ts_buffer_t *b, const char *value) {
+  ts_append(b, "\"");
+  for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
+    if (*p == '"' || *p == '\\') ts_append(b, "\\%c", *p);
+    else if (*p < 32) ts_append(b, "\\u%04x", (unsigned)*p);
+    else ts_append(b, "%c", *p);
+  }
+  ts_append(b, "\"");
+}
+struct context {
+  const idl_pstate_t *pstate;
+  ts_buffer_t *ts, *js;
+  const void *stack[MAX_DEPTH];
+  char **names;
+  size_t count;
+  idl_retcode_t status;
+};
+static void fail(struct context *ctx, const void *node, const char *message) {
+  if (!ctx->status) idl_error(ctx->pstate, node ? idl_location(node) : NULL, "idlts: %s", message);
+  ctx->status = IDL_RETCODE_UNSUPPORTED;
+}
+static void qualified(ts_buffer_t *out, const void *node, const char *separator) {
+  const void *parent = idl_parent(node);
+  if (parent && idl_is_module(parent)) { qualified(out, parent, separator); ts_append(out, "%s", separator); }
+  ts_append(out, "%s", idl_identifier(node));
+}
+static const char *primitive(const void *node) {
+  switch (idl_type(node)) {
+    case IDL_BOOL: return "boolean";
+    case IDL_OCTET: case IDL_UINT8: return "uint8";
+    case IDL_INT8: return "int8";
+    case IDL_SHORT: case IDL_INT16: return "int16";
+    case IDL_USHORT: case IDL_UINT16: return "uint16";
+    case IDL_LONG: case IDL_INT32: return "int32";
+    case IDL_ULONG: case IDL_UINT32: return "uint32";
+    case IDL_LLONG: case IDL_INT64: return "int64";
+    case IDL_ULLONG: case IDL_UINT64: return "uint64";
+    case IDL_FLOAT: return "float32";
+    case IDL_DOUBLE: return "float64";
+    default: return NULL;
+  }
+}
+static uint32_t supported_representations(const void *node, size_t depth) {
+  if (depth >= MAX_DEPTH) return 0;
+  if (idl_is_sequence(node)) return supported_representations(((const idl_sequence_t *)node)->type_spec, depth + 1);
+  if (!idl_is_struct(node)) return IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2;
+  const idl_struct_t *s = node;
+  uint32_t reps = idl_allowable_data_representations(s);
+  if (s->extensibility.value != IDL_FINAL) reps &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
+  for (const idl_member_t *m = s->members; m; m = idl_next(m)) reps &= supported_representations(m->type_spec, depth + 1);
+  return reps & (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2);
+}
+static void emit_type(struct context *, ts_buffer_t *, const void *, const idl_declarator_t *, bool, size_t);
+static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_t *s, bool schema, size_t depth) {
+  const uint32_t reps = supported_representations(s, 0);
+  if (s->inherit_spec || !idl_is_keyless(s, false) || !idl_is_keyless(s, true)) {
+    fail(ctx, s, "only unkeyed structs without inheritance are supported"); return;
+  }
+  if (!reps) { fail(ctx, s, "type has no supported common representation (appendable/mutable require XCDR2)"); return; }
+  if (!s->members) { fail(ctx, s, "empty structs are unsupported"); return; }
+  if (schema) {
+    const char *ext = s->extensibility.value == IDL_MUTABLE ? "mutable" : s->extensibility.value == IDL_APPENDABLE ? "appendable" : "final";
+    ts_append(out, "{\"kind\":\"struct\",\"extensibility\":\"%s\",\"representations\":[", ext);
+    if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR1) ts_append(out, "\"xcdr1\"");
+    if (reps == (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2)) ts_append(out, ",");
+    if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR2) ts_append(out, "\"xcdr2\"");
+    ts_append(out, "],\"fields\":[");
+  } else ts_append(out, "{ ");
+  bool first = true;
+  for (const idl_member_t *m = s->members; m; m = idl_next(m)) {
+    if (m->optional.value || m->external.value || m->min.annotation || m->max.annotation || m->value.annotation || m->try_construct.annotation) {
+      fail(ctx, m, "optional/external members, custom bounds, defaults and try_construct policies are unsupported"); return;
+    }
+    for (const idl_declarator_t *d = m->declarators; d; d = idl_next(d)) {
+      if (!first) ts_append(out, schema ? "," : "; ");
+      first = false;
+      if (schema) ts_append(out, "{\"name\":");
+      ts_quote(out, idl_identifier(d));
+      if (schema) ts_append(out, ",\"id\":%u,\"mustUnderstand\":%s,\"type\":", d->id.value, m->must_understand.value ? "true" : "false");
+      else ts_append(out, ": ");
+      emit_type(ctx, out, m->type_spec, d, schema, depth);
+      if (schema) ts_append(out, "}");
+    }
+  }
+  ts_append(out, schema ? "]}" : " }");
+}
+static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
+                      const idl_declarator_t *decl, bool schema, size_t depth) {
+  if (ctx->status) return;
+  if (depth >= MAX_DEPTH) { fail(ctx, node, "type nesting exceeds 128 levels"); return; }
+  if (decl && decl->const_expr) {
+    const idl_literal_t *dim = decl->const_expr;
+    if (idl_next(dim) || dim->value.uint32 > 1000000u) { fail(ctx, decl, "only one-dimensional arrays with at most one million elements are supported"); return; }
+    if (schema) ts_append(out, "{\"kind\":\"array\",\"length\":%u,\"element\":", dim->value.uint32);
+    else ts_append(out, "Array<");
+    emit_type(ctx, out, node, NULL, schema, depth + 1);
+    ts_append(out, schema ? "}" : ">"); return;
+  }
+  const char *kind = primitive(node);
+  if (kind) {
+    if (schema) ts_append(out, "{\"kind\":\"%s\"}", kind);
+    else ts_append(out, "%s", strcmp(kind, "boolean") == 0 ? "boolean" :
+      (strcmp(kind, "int64") == 0 || strcmp(kind, "uint64") == 0) ? "bigint" : "number");
+    return;
+  }
+  if (idl_is_string(node)) {
+    uint32_t bound = idl_bound(node);
+    if (bound > 1000000u) { fail(ctx, node, "string bound exceeds one million bytes"); return; }
+    if (schema) {
+      ts_append(out, "{\"kind\":\"string\"");
+      if (bound) ts_append(out, ",\"bound\":%u", bound);
+      ts_append(out, "}");
+    } else ts_append(out, "string");
+    return;
+  }
+  if (idl_is_sequence(node)) {
+    const idl_sequence_t *seq = node;
+    if (seq->maximum > 1000000u || seq->elem_try_construct.annotation) { fail(ctx, node, "sequence bound or element policy is unsupported"); return; }
+    if (schema) {
+      ts_append(out, "{\"kind\":\"sequence\"");
+      if (seq->maximum) ts_append(out, ",\"bound\":%u", seq->maximum);
+      ts_append(out, ",\"element\":");
+    } else ts_append(out, "Array<");
+    emit_type(ctx, out, seq->type_spec, NULL, schema, depth + 1);
+    ts_append(out, schema ? "}" : ">"); return;
+  }
+  if (idl_is_struct(node)) {
+    for (size_t i = 0; i < depth; i++) if (ctx->stack[i] == node) { fail(ctx, node, "recursive types are unsupported"); return; }
+    ctx->stack[depth] = node;
+    emit_struct(ctx, out, node, schema, depth + 1);
+    ctx->stack[depth] = NULL; return;
+  }
+  fail(ctx, node, "unsupported IDL type in TypeScript mapping");
+}
+static bool reserve_name(struct context *ctx, const void *node, const char *name) {
+  static const char *reserved[] = { "TypeSupport", "createTypeSupport", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "await" };
+  for (size_t i = 0; i < sizeof(reserved) / sizeof(*reserved); i++)
+    if (strcmp(name, reserved[i]) == 0) { fail(ctx, node, "generated TypeScript identifier is reserved"); return false; }
+  for (size_t i = 0; i < ctx->count; i++)
+    if (strcmp(name, ctx->names[i]) == 0) { fail(ctx, node, "generated TypeScript identifier collision"); return false; }
+  char **names = realloc(ctx->names, (ctx->count + 1) * sizeof(*names));
+  if (!names) { ctx->status = IDL_RETCODE_NO_MEMORY; return false; }
+  ctx->names = names;
+  size_t size = strlen(name) + 1;
+  ctx->names[ctx->count] = malloc(size);
+  if (!ctx->names[ctx->count]) { ctx->status = IDL_RETCODE_NO_MEMORY; return false; }
+  memcpy(ctx->names[ctx->count++], name, size); return true;
+}
+static void declaration(struct context *ctx, const idl_struct_t *node) {
+  ts_buffer_t name = {0}, full = {0}, schema = {0}, type = {0}, support = {0};
+  qualified(&name, node, "_"); qualified(&full, node, "::");
+  if (name.status || full.status) { ctx->status = IDL_RETCODE_NO_MEMORY; goto done; }
+  ts_append(&support, "%sType", name.data);
+  if (support.status) { ctx->status = support.status; goto done; }
+  if (!reserve_name(ctx, node, name.data) || !reserve_name(ctx, node, support.data)) goto done;
+  emit_type(ctx, &schema, node, NULL, true, 0);
+  emit_type(ctx, &type, node, NULL, false, 0);
+  if (ctx->status || schema.status || type.status) {
+    if (!ctx->status) ctx->status = schema.status ? schema.status : type.status;
+    goto done;
+  }
+  ts_append(ctx->ts, "export type %s = %s;\nexport const %s: TypeSupport<%s> = createTypeSupport(", name.data, type.data, support.data, name.data);
+  ts_quote(ctx->ts, full.data); ts_append(ctx->ts, ", %s);\n\n", schema.data);
+  ts_append(ctx->js, "export const %s = createTypeSupport(", support.data);
+  ts_quote(ctx->js, full.data); ts_append(ctx->js, ", %s);\n\n", schema.data);
+done:
+  free(name.data); free(full.data); free(schema.data); free(type.data); free(support.data);
+}
+static void definitions(struct context *ctx, const void *list, size_t depth) {
+  if (depth >= MAX_DEPTH) { fail(ctx, list, "module nesting exceeds 128 levels"); return; }
+  for (const void *node = list; node && !ctx->status; node = idl_next(node)) {
+    if (idl_is_module(node)) definitions(ctx, ((const idl_module_t *)node)->definitions, depth + 1);
+    else if (idl_is_struct(node)) declaration(ctx, node);
+    // Constants are resolved by Cyclone's frontend (e.g. sequence and array bounds).
+    else if (!idl_is_const(node)) fail(ctx, node, "only modules, constants and unkeyed struct declarations are supported");
+  }
+}
+idl_retcode_t ts_generate_types(const idl_pstate_t *pstate, const char *runtime, ts_buffer_t *ts, ts_buffer_t *js) {
+  struct context ctx = { .pstate = pstate, .ts = ts, .js = js };
+  ts_buffer_t header = {0};
+  ts_append(&header, "// Generated by Cyclone DDS idlc -l ts. Do not edit.\nimport { createTypeSupport } from ");
+  ts_quote(&header, runtime); ts_append(&header, ";\n");
+  if (header.status) { free(header.data); return header.status; }
+  ts_append(ts, "%simport type { TypeSupport } from ", header.data); ts_quote(ts, runtime); ts_append(ts, ";\n\n");
+  ts_append(js, "%s\n", header.data); free(header.data);
+  definitions(&ctx, pstate->root, 0);
+  if (!ctx.status && !ctx.count) fail(&ctx, pstate->root, "expected at least one struct");
+  for (size_t i = 0; i < ctx.count; i++) free(ctx.names[i]);
+  free(ctx.names);
+  return ctx.status ? ctx.status : ts->status ? ts->status : js->status;
+}
