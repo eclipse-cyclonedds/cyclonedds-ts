@@ -16,6 +16,11 @@ set_target_properties(ddsts PROPERTIES PREFIX "" SUFFIX ".node" LIBRARY_OUTPUT_D
 if(APPLE)
   target_link_options(ddsts PRIVATE "-undefined" "dynamic_lookup")
 elseif(WIN32)
+  target_compile_definitions(ddsts PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+  set_target_properties(ddsts PROPERTIES LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+  add_custom_command(TARGET ddsts POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CycloneDDS::ddsc>" "$<TARGET_FILE_DIR:ddsts>"
+    VERBATIM)
   set(NODE_LIBRARY "" CACHE FILEPATH "Path to node.lib")
   if(NOT EXISTS "${NODE_LIBRARY}")
     message(FATAL_ERROR "Set NODE_LIBRARY to the Node.js import library node.lib")

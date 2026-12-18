@@ -23,7 +23,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.test.mjs",
+    "test": "npm run build && node --test test/generator.test.mjs test/platform.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
     "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
     "test:integration": "npm run build && npm run generate:example && npm run generate:xcdr-test && node --test test/integration.mjs test/xcdr-integration.mjs test/keyed-integration.mjs test/conditions-integration.mjs",
     "package:platform": "node scripts/package-platform.mjs",
@@ -31,7 +31,7 @@
     "prepack": "npm run build",
     "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated",
     "benchmark": "npm run build && npm run generate:example && node benchmarks/run.mjs",
-    "build:native": "sh scripts/build-native.sh",
+    "build:native": "node scripts/build-native.mjs",
     "release:check": "node scripts/check-release.mjs"
   },
   "devDependencies": {
@@ -43,6 +43,10 @@
     "@cyclonedds/ts-darwin-arm64": "11.1.0",
     "@cyclonedds/ts-darwin-x64": "11.1.0",
     "@cyclonedds/ts-linux-arm64-gnu": "11.1.0",
-    "@cyclonedds/ts-linux-x64-gnu": "11.1.0"
+    "@cyclonedds/ts-linux-x64-gnu": "11.1.0",
+    "@cyclonedds/ts-linux-arm64-musl": "11.1.0",
+    "@cyclonedds/ts-win32-arm64": "11.1.0",
+    "@cyclonedds/ts-linux-x64-musl": "11.1.0",
+    "@cyclonedds/ts-win32-x64": "11.1.0"
   }
 }

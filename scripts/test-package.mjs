@@ -8,19 +8,33 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { platformKey } from '../dist/platform.js';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = {};
 for (let i = 2; i < process.argv.length; i += 2) {
-  if (!['--platform-dir', '--out'].includes(process.argv[i]) || !process.argv[i + 1]) throw new Error('Usage: test-package.mjs [--platform-dir directory] [--out archive-directory]');
+  if (!['--platform-dir', '--out', '--reuse'].includes(process.argv[i]) || !process.argv[i + 1]) throw new Error('Usage: test-package.mjs [--platform-dir directory] [--out archive-directory] [--reuse archive-directory]');
   options[process.argv[i]] = resolve(process.argv[i + 1]);
 }
-const platformDir = options['--platform-dir'] ?? join(root, 'build/npm', platformKey());
 const output = options['--out'] ?? join(root, 'build/packages');
-await mkdir(output, { recursive: true });
-const platform = JSON.parse(await readFile(join(platformDir, 'package.json'), 'utf8'));
 const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-if (pkg.optionalDependencies[platform.name] !== platform.version) throw new Error('Platform package version is not pinned by the main package');
+const definitions = JSON.parse(await readFile(join(root, 'npm/platforms.json'), 'utf8'));
+const reuse = options['--reuse'];
+// Compatibility jobs have just the two archives and no compiled source tree.
+const libc = process.platform === 'linux'
+  ? (process.report.getReport().header.glibcVersionRuntime ? 'glibc' : 'musl') : undefined;
+const targetKey = Object.keys(definitions).find(key => {
+  const d = definitions[key];
+  return d.os === process.platform && d.cpu === process.arch && d.libc === libc;
+});
+if (!targetKey) throw Error('Unsupported runtime platform');
+const platformDir = options['--platform-dir'] ?? join(root, 'build/npm', targetKey);
+const platform = reuse ? { name: definitions[targetKey].name, version: pkg.version }
+  : JSON.parse(await readFile(join(platformDir, 'package.json'), 'utf8'));
+if (platform.name !== definitions[targetKey].name || pkg.optionalDependencies[platform.name] !== platform.version)
+  throw new Error('Platform package must match the pinned main dependency');
+function filename(manifest) {
+  return manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz';
+}
+if (!reuse) await mkdir(output, { recursive: true });
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (key.startsWith('CYCLONEDDS_') || ['DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'LD_LIBRARY_PATH'].includes(key)) delete env[key];
 const temp = await mkdtemp(join(tmpdir(), 'ddsts-package-'));
@@ -32,11 +46,13 @@ try {
     const result = JSON.parse(npm(['pack', directory, '--ignore-scripts', '--json', '--pack-destination', output, '--cache', join(temp, 'pack-cache')]));
     return join(output, result[0].filename);
   };
-  const platformArchive = pack(platformDir), mainArchive = pack(root);
+  const archive = (manifest, dir) => reuse
+    ? join(reuse, filename(manifest))
+    : pack(dir);
+  const platformArchive = archive(platform, platformDir), mainArchive = archive(pkg, root);
   await writeFile(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   // A local registry serves the candidate packages. Installing only the main tarball
   // must download exactly the package matching this machine, without public network access.
-  const definitions = JSON.parse(await readFile(join(root, 'npm/platforms.json'), 'utf8'));
   const archiveBytes = await readFile(platformArchive);
   const integrity = 'sha512-' + createHash('sha512').update(archiveBytes).digest('base64');
   const downloads = [];
@@ -44,7 +60,7 @@ try {
     const path = decodeURIComponent(request.url.split('?')[0]);
     if (path.startsWith('/tar/')) {
       downloads.push(path);
-      if (path !== `/tar/${platform.cyclonedds.platform}.tgz`) { response.writeHead(404).end(); return; }
+      if (path !== `/tar/${targetKey}.tgz`) { response.writeHead(404).end(); return; }
       response.writeHead(200, { 'Content-Type': 'application/octet-stream' }); response.end(archiveBytes); return;
     }
     const entry = Object.entries(definitions).find(([, value]) => value.name === path.slice(1));
@@ -67,7 +83,7 @@ try {
       child.on('error', reject); child.on('exit', code => code === 0 ? resolve() : reject(new Error(output)));
     });
   } finally { await new Promise(resolve => server.close(resolve)); }
-  assert.deepEqual(downloads, [`/tar/${platform.cyclonedds.platform}.tgz`], 'npm must download only the matching optional platform dependency');
+  assert.deepEqual(downloads, [`/tar/${targetKey}.tgz`], 'npm must download only the matching optional platform dependency');
   const installedMain = JSON.parse(await readFile(join(temp, 'node_modules/@cyclonedds/ts/package.json'), 'utf8'));
   if (installedMain.dependencies && Object.keys(installedMain.dependencies).length) throw new Error('Main package unexpectedly requires build-time dependencies');
   await writeFile(join(temp, 'Message.idl'), `enum State { Ready, Busy };
@@ -79,8 +95,10 @@ try {
   execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
   // The bundled idlc also retains its standard -l ts interface.
   const tools = join(temp, 'node_modules', ...platform.name.split('/'));
+  const installed = JSON.parse(await readFile(join(tools, 'package.json'), 'utf8'));
+  assert.equal(installed.cyclonedds.platform, targetKey);
   const variable = process.platform === 'darwin' ? 'DYLD_LIBRARY_PATH' : 'LD_LIBRARY_PATH';
-  execFileSync(join(tools, 'bin/idlc'), ['-l', 'ts', '-o', 'direct', 'Message.idl'], { cwd: temp, env: { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
+  execFileSync(join(tools, installed.cyclonedds.idlc), ['-l', 'ts', '-o', 'direct', 'Message.idl'], { cwd: temp, env: process.platform === 'win32' ? env : { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
   await writeFile(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
 import { DomainParticipant } from '@cyclonedds/ts';

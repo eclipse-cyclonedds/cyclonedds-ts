@@ -1,3 +1,4 @@
+import { layout, checkPE } from './platform-files.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -34,9 +35,18 @@ for (const filename of archives) {
     assert.deepEqual(manifest.cpu, [target.cpu]);
     assert.deepEqual(manifest.os, [target.os]);
     assert.equal(manifest.libc, target.libc);
-    if (target.libc) assert.match(meta.glibcMinimum, /^\d+\.\d+$/);
+    if (target.libc === 'glibc') assert.match(meta.glibcMinimum, /^\d+\.\d+$/);
+    else assert.equal(meta.glibcMinimum, undefined);
+    const paths = layout(target.os);
+    for (const key of ['native', 'idlc', 'backend']) assert.equal(meta[key], paths[key]);
     required.push(meta.native, meta.idlc, meta.backend, 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md');
-    for (const lib of ['libddsc', 'libcycloneddsidl', 'libcycloneddsidlc']) {
+    if (target.os === 'win32') {
+      for (const dll of ['ddsc', 'cycloneddsidl', 'cycloneddsidlc']) required.push('bin/' + dll + '.dll');
+      for (const file of required.filter(f => f.startsWith('bin/'))) {
+        const bytes = execFileSync('tar', ['-xOzf', path, 'package/' + file], { maxBuffer: 64 * 1024 * 1024 });
+        checkPE(bytes, target.cpu, file);
+      }
+    } else for (const lib of ['libddsc', 'libcycloneddsidl', 'libcycloneddsidlc']) {
       assert.ok([...files].some(file => file.startsWith('package/lib/' + lib + '.')), filename + ' missing ' + lib);
     }
   }

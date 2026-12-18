@@ -3,6 +3,7 @@ import { readFile, readdir, mkdir, copyFile, writeFile, chmod, rm, stat } from '
 import { execFileSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkInterpreter, checkPE, layout } from './platform-files.mjs';
 import { platformKey } from '../dist/platform.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -39,19 +40,22 @@ await mkdir(join(output, 'native'), { recursive: true });
 await mkdir(join(output, 'bin'), { recursive: true });
 await mkdir(join(output, 'lib'), { recursive: true });
 await mkdir(join(output, 'licenses'), { recursive: true });
-const extension = process.platform === 'darwin' ? 'dylib' : 'so';
+const { native, idlc, backend, libraries } = layout(platform.os);
 const files = [
-  { source: artifacts.native, target: 'native/ddsts.node', library: false },
-  { source: artifacts.idlc, target: 'bin/idlc', library: false },
-  { source: artifacts.backend, target: `lib/libcycloneddsidlts.${extension}`, library: true },
-  ...artifacts.libraries.map(lib => ({ source: lib.source, target: `lib/${lib.name}`, library: true }))
+  { source: artifacts.native, target: native },
+  { source: artifacts.idlc, target: idlc },
+  { source: artifacts.backend, target: backend, library: true },
+  ...artifacts.libraries.map(lib => ({ source: lib.source, target: libraries + '/' + lib.name, library: true }))
 ];
+if (platform.os === 'linux') checkInterpreter(run('patchelf', ['--print-interpreter', artifacts.idlc]), platform);
 const relocations = new Map();
 for (const file of files) {
   if (!file.source || !(await stat(file.source)).isFile()) throw new Error(`Missing build artifact ${file.source}`);
   if (process.platform === 'darwin') {
     const arches = run('lipo', ['-archs', file.source]).split(/\s+/);
     if (!arches.includes(platform.cpu === 'x64' ? 'x86_64' : platform.cpu)) throw new Error(`Incorrect binary architecture in ${file.source}`);
+  } else if (platform.os === 'win32') {
+    checkPE(await readFile(file.source), platform.cpu, file.source);
   } else {
     const elf = await readFile(file.source);
     const machine = elf[5] === 1 ? elf.readUInt16LE(18) : elf.readUInt16BE(18);
@@ -60,6 +64,7 @@ for (const file of files) {
   }
   const dest = join(output, file.target);
   await copyFile(file.source, dest); await chmod(dest, 0o755);
+  if (platform.os === 'win32') continue;
   relocations.set(basename(file.source), basename(dest));
   relocations.set(basename(dest), basename(dest));
   if (file.library) {
@@ -68,6 +73,7 @@ for (const file of files) {
   }
 }
 for (const file of files) {
+  if (platform.os === 'win32') continue;
   const dest = join(output, file.target);
   if (process.platform === 'darwin') {
     // Remove build-machine paths, then resolve both direct and transitive dependencies locally.
@@ -89,7 +95,8 @@ for (const file of files) {
     for (const dependency of dependencies) {
       const replacement = relocations.get(dependency);
       if (replacement && replacement !== dependency) run('patchelf', ['--replace-needed', dependency, replacement, dest]);
-      else if (!replacement && !/^(lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|atomic)\.so|ld-linux)/.test(dependency))
+      else if (!replacement && !(platform.libc === 'musl' && /^libc\.musl-(aarch64|x86_64)\.so\.1$/.test(dependency))
+          && !/^(lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|atomic)\.so|ld-linux)/.test(dependency))
         throw new Error(`Unbundled dependency ${dependency} in ${dest}`);
     }
     if (file.library) run('patchelf', ['--set-soname', basename(dest), dest]);
@@ -108,8 +115,8 @@ const metadata = {
   files: ['native', 'bin', 'lib', 'licenses'],
   cyclonedds: {
     generatedBy: 'package-platform.mjs', coreVersion: pkg.version, platform: key,
-    napi: 8, native: 'native/ddsts.node', idlc: 'bin/idlc', backend: `lib/libcycloneddsidlts.${extension}`,
-    ...(process.platform === 'linux' ? { glibcMinimum: process.report.getReport().header.glibcVersionRuntime } : {})
+    napi: 8, native, idlc, backend,
+    ...(platform.libc === 'glibc' ? { glibcMinimum: process.report.getReport().header.glibcVersionRuntime } : {})
   }
 };
 await writeFile(join(output, 'package.json'), JSON.stringify(metadata, null, 2) + '\n');
