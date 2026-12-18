@@ -1,4 +1,4 @@
-/* Independent XCDR2 oracle using Cyclone's own C mapping and codec. */
+/* Independent XCDR oracle using Cyclone's own C mapping and codec. */
 #include <dds/dds.h>
 #include "Xcdr.h"
 #include <stdint.h>
@@ -23,6 +23,26 @@ static bool mut_ok(const Xcdr_Mut *m) {
     m->small == -123 && m->required && m->future == 0 && app_ok(&m->app);
 }
 static bool check_and_update(const char *mode, void *sample) {
+  if (strcmp(mode, "update") == 0) {
+    Mapping_Update *p = sample;
+    if (p->change._d != -1 || p->change._u.state != Mapping_Active || !p->enabled || *p->enabled || p->previous)
+      return false;
+    *p->enabled = true;
+    p->change._d = 7;
+    p->change._u.count = 15;
+    return true;
+  }
+  if (strncmp(mode, "mapping", 7) == 0) {
+    Mapping_Packet *p = sample;
+    if (p->selection._d != Mapping_Active || strcmp(p->selection._u.text, "ready") ||
+        p->modes._length != 2 || p->modes._buffer[0] != Mapping_Idle || p->modes._buffer[1] != Mapping_Paused ||
+        !p->measurement || *p->measurement != 3.25 || p->comment || p->tail != 42) return false;
+    p->selection._d = Mapping_Paused;
+    p->selection._u.numbers[0] = 17;
+    p->selection._u.numbers[1] = -9;
+    *p->measurement = 4.5;
+    return true;
+  }
   if (strcmp(mode, "keyed") == 0) {
     Devices_Reading *p = sample;
     if (p->sensor != 3 || strcmp(p->site, "Hamburg") || p->temperature != 19.5) return false;
@@ -51,7 +71,9 @@ int main(int argc, char **argv) {
   const char *mode = argv[1], *suffix = argv[2];
   const bool keyed = strcmp(mode, "keyed") == 0;
   dds_instance_handle_t received = DDS_HANDLE_NIL;
-  const dds_topic_descriptor_t *desc = keyed ? &Devices_Reading_desc : strcmp(mode, "plain") == 0 ? &Xcdr_Plain_desc :
+  const dds_topic_descriptor_t *desc = strcmp(mode, "update") == 0 ? &Mapping_Update_desc :
+    strncmp(mode, "mapping", 7) == 0 ? &Mapping_Packet_desc :
+    keyed ? &Devices_Reading_desc : strcmp(mode, "plain") == 0 ? &Xcdr_Plain_desc :
     strcmp(mode, "appendable") == 0 ? &Xcdr_App_desc : strcmp(mode, "mutable") == 0 ? &Xcdr_Mut_desc : &Xcdr_Nested_desc;
   char out_name[160], back_name[160];
   snprintf(out_name, sizeof(out_name), "DDSTS_Xcdr_Out_%s", suffix);
@@ -61,7 +83,7 @@ int main(int argc, char **argv) {
   dds_entity_t back = dds_create_topic(participant, desc, back_name, NULL, NULL);
   dds_qos_t *qos = dds_create_qos();
   dds_qset_reliability(qos, DDS_RELIABILITY_RELIABLE, DDS_MSECS(100));
-  dds_data_representation_id_t rep = DDS_DATA_REPRESENTATION_XCDR2;
+  dds_data_representation_id_t rep = strcmp(mode, "mapping1") == 0 ? DDS_DATA_REPRESENTATION_XCDR1 : DDS_DATA_REPRESENTATION_XCDR2;
   dds_qset_data_representation(qos, 1, &rep);
   dds_entity_t reader = dds_create_reader(participant, out, qos, NULL);
   dds_entity_t writer = dds_create_writer(participant, back, qos, NULL); dds_delete_qos(qos);
@@ -96,6 +118,6 @@ int main(int argc, char **argv) {
     }
     dds_sleepfor(DDS_MSECS(100));
   }
-  if (result) fprintf(stderr, "XCDR2 C peer %s failed: %d\n", mode, result);
+  if (result) fprintf(stderr, "XCDR C peer %s failed: %d\n", mode, result);
   dds_delete(participant); return result;
 }

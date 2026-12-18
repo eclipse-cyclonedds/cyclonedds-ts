@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DomainParticipant } from '../dist/index.js';
-import { Devices_ReadingType, Devices_StatusType } from '../build/xcdr-generated/Xcdr.mjs';
+import { Mapping_CommandType, Mapping_EventType, Mapping_Mode, Devices_ReadingType, Devices_StatusType } from '../build/xcdr-generated/Xcdr.mjs';
 
 for (const [support, dataRepresentation, value, key, other] of [
   ...['xcdr1', 'xcdr2'].map(rep => [Devices_ReadingType, rep,
@@ -66,5 +66,33 @@ test('implicit registration, writer-local handles and automatic disposal', () =>
     assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
     assert.throws(() => topic.createReader({ autodisposeUnregisteredInstances: false }));
     assert.throws(() => topic.createWriter({ autodisposeUnregisteredInstances: 1 }));
+  } finally { participant.close(); }
+});
+
+test('keyed topic with a union payload and optional enum', () => {
+  const participant = new DomainParticipant();
+  try {
+    const topic = participant.createTopic(`Events_${process.pid}`, Mapping_EventType);
+    const writer = topic.createWriter({ dataRepresentation: 'xcdr2' });
+    const reader = topic.createReader();
+    const handle = writer.registerInstance({ id: 8 });
+    const data = { id: 8, detail: { discriminator: Mapping_Mode.Idle, value: -7 }, previous: Mapping_Mode.Active };
+    writer.write(data);
+    assert.deepEqual(reader.take(), [data]);
+    writer.dispose(handle);
+    assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+  } finally { participant.close(); }
+});
+
+test('a keyed union uses only its discriminator for instance identity', () => {
+  const participant = new DomainParticipant();
+  try {
+    const topic = participant.createTopic(`Commands_${process.pid}`, Mapping_CommandType);
+    const writer = topic.createWriter();
+    const reader = topic.createReader();
+    const handle = writer.registerInstance({ discriminator: 1 });
+    writer.write({ discriminator: 1, value: 'go' });
+    assert.equal(reader.takeWithInfo()[0].info.instanceHandle, handle);
+    writer.unregisterInstance(handle);
   } finally { participant.close(); }
 });

@@ -5,10 +5,17 @@ import type { TypeSupport } from './index.js';
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
-export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly mustUnderstand?: boolean }
+export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly mustUnderstand?: boolean }
+export interface UnionCase {
+  name: string; id: number; type: Schema;
+  labels: readonly (number | boolean | string)[]; default: boolean;
+}
 /** OMG XTypes schemas emitted from Cyclone's IDL AST. */
 export type Schema =
-  | { kind: 'boolean' | 'int8' | 'uint8' | 'int16' | 'uint16' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'float64'; octet?: boolean }
+  | { kind: 'boolean' | 'int8' | 'uint8' | 'int16' | 'uint16' | 'int32' | 'uint32' | 'int64' | 'uint64' | 'float32' | 'float64'; octet?: boolean; char8?: boolean }
+  | { kind: 'enum'; typeName: string; bitBound: number; defaultValue: number; extensibility: Extensibility; literals: Record<string, number> }
+  | { kind: 'union'; key?: boolean; typeName: string; extensibility: Extensibility; representations: readonly DataRepresentation[];
+      discriminator: Schema; cases: readonly UnionCase[] }
   | { kind: 'string'; bound?: number }
   | { kind: 'sequence'; element: Schema; bound?: number }
   | { kind: 'array'; element: Schema; length: number }
@@ -18,13 +25,14 @@ const widths: Record<string, number> = { boolean: 1, int8: 1, uint8: 1, int16: 2
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 class Stream {
   offset = 4;
+  origin = 4;
   limit: number;
   constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean) {
     this.limit = reading ? data.length : MAX_SIZE;
   }
   reserve(size: number, alignment = 1): number {
     alignment = Math.min(alignment, this.version === 2 ? 4 : 8);
-    const offset = this.offset + ((alignment - ((this.offset - 4) % alignment)) % alignment);
+    const offset = this.offset + ((alignment - ((this.offset - this.origin) % alignment)) % alignment);
     const end = offset + size;
     if (!Number.isSafeInteger(size) || size < 0 || end > this.limit)
       throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 16 MiB');
@@ -33,6 +41,13 @@ class Stream {
       this.data.copy(grown); this.data = grown;
     }
     this.offset = end; return offset;
+  }
+  u16(value?: number): number {
+    const p = this.reserve(2, 2);
+    const view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
+    if (this.reading) return view.getUint16(p, this.little);
+    view.setUint16(p, value!, this.little);
+    return value!;
   }
   put32(offset: number, value: number): void {
     if (this.little) this.data.writeUInt32LE(value >>> 0, offset); else this.data.writeUInt32BE(value >>> 0, offset);
@@ -53,8 +68,14 @@ function set(object: Record<string, unknown>, name: string, value: unknown): voi
   Object.defineProperty(object, name, { value, enumerable: true, writable: true, configurable: true });
 }
 function defaults(s: Schema): unknown {
+  if (s.kind === 'enum') return s.defaultValue;
+  if (s.kind === 'union') {
+    const discriminator = defaults(s.discriminator);
+    const branch = activeCase(s, discriminator);
+    return branch ? { discriminator, value: defaults(branch.type) } : { discriminator };
+  }
   if (s.kind === 'struct') {
-    const out = {}; for (const field of s.fields) set(out, field.name, defaults(field.type)); return out;
+    const out = {}; for (const field of s.fields) if (!field.optional) set(out, field.name, defaults(field.type)); return out;
   }
   if (s.kind === 'array') return Array.from({ length: s.length }, () => defaults(s.element));
   if (s.kind === 'sequence') return [];
@@ -75,36 +96,104 @@ function delimited(c: Stream, fn: (end: number) => unknown, allowTrailing = fals
     c.offset = end; return result;
   });
 }
+// XCDR1 optionals have a parameter header and their own alignment origin.
+// Accept both short and extended headers. Emit the latter for arbitrary IDs and sizes.
+function optional(f: Field, id: number, c: Stream, value: unknown, path: string): unknown {
+  if (c.version === 2) {
+    const present = visit({ kind: 'boolean' }, c, value !== undefined, path);
+    return present ? visit(f.type, c, value, path) : undefined;
+  }
+  c.reserve(0, 4);
+  const header = c.u16(0x7f01), length = c.u16(8);
+  let member = header & 0x3fff, size = length;
+  if (member === 0x3f01) {
+    if (length !== 8) fail(path, 'invalid extended optional header');
+    member = c.u32(id + (f.mustUnderstand ? 0x40000000 : 0)) & 0x0fffffff;
+    size = c.u32(0);
+  } else if (member >= 0x3f00) fail(path, 'reserved optional member ID');
+  if (member !== id) fail(path, 'unexpected optional member ID');
+  if (c.reading ? !size : value === undefined) return undefined;
+  const previous = c.origin, start = c.origin = c.offset;
+  try {
+    const result = c.bounded(c.reading ? start + size : c.limit, () => visit(f.type, c, value, path));
+    if (c.reading) {
+      if (c.offset !== start + size) fail(path, 'invalid optional member length');
+    } else c.put32(start - 4, c.offset - start);
+    return result;
+  } finally { c.origin = previous; }
+}
+
+function readMember(c: Stream) {
+  const header = c.u32(), id = header & 0x0fffffff, lc = (header >>> 28) & 7;
+  let size: number;
+  if (lc < 4) size = 2 ** lc;
+  else if (lc === 4) size = c.u32();
+  else { const p = c.offset, n = c.u32(); c.offset = p; size = 4 + n * (lc === 5 ? 1 : lc === 6 ? 4 : 8); }
+  return { id, header, memberEnd: c.offset + size };
+}
+function activeCase(s: Extract<Schema, { kind: 'union' }>, discriminator: unknown) {
+  const label = typeof discriminator === 'bigint' ? String(discriminator) : discriminator;
+  return s.cases.find(branch => branch.labels.some(v => v === label)) ?? s.cases.find(branch => branch.default);
+}
+function union(s: Extract<Schema, { kind: 'union' }>, c: Stream, value: unknown, path: string): unknown {
+  const input = value as { discriminator?: unknown; value?: unknown } | undefined;
+  const member = (id: number, type: Schema, v: unknown, name: string) => {
+    if (s.extensibility !== 'mutable') return visit(type, c, v, name);
+    if (!c.reading) {
+      c.u32((id === 0 ? 0xc0000000 : 0x40000000) + id);
+      return delimited(c, () => visit(type, c, v, name));
+    }
+    const header = readMember(c);
+    if (header.id !== id) fail(path, 'unexpected mutable union member');
+    const result = c.bounded(header.memberEnd, () => visit(type, c, undefined, name));
+    if (c.offset !== header.memberEnd) fail(path, 'invalid mutable union member length');
+    return result;
+  };
+  const body = () => {
+    const discriminator = member(0, s.discriminator, input?.discriminator, path + '.discriminator');
+    const branch = activeCase(s, discriminator);
+    if (!branch) {
+      if (input?.value !== undefined) fail(path, 'union has no active branch');
+      return { discriminator };
+    }
+    return { discriminator, value: member(branch.id, branch.type, input?.value, path + '.' + branch.name) };
+  };
+  return s.extensibility === 'final' ? body() : delimited(c, body, s.extensibility === 'appendable');
+}
+
 function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unknown, path: string): unknown {
   if (!c.reading && (!value || typeof value !== 'object' || Array.isArray(value))) fail(path, 'expected object');
   const ext = s.extensibility ?? 'final';
   const members = (end: number) => {
     const out: Record<string, unknown> = {};
     if (ext !== 'mutable') {
-      for (const f of s.fields) {
-        const v = c.reading && ext === 'appendable' && c.offset === end ? defaults(f.type) :
-          visit(f.type, c, c.reading ? undefined : (value as Record<string, unknown>)[f.name], `${path}.${f.name}`);
-        set(out, f.name, v);
+      for (const [index, f] of s.fields.entries()) {
+        const input = c.reading ? undefined : (value as Record<string, unknown>)[f.name];
+        const name = path + '.' + f.name;
+        if (c.reading && ext === 'appendable' && c.offset === end) {
+          if (!f.optional) set(out, f.name, defaults(f.type));
+          continue;
+        }
+        const v = f.optional ? optional(f, f.id ?? index, c, input, name) : visit(f.type, c, input, name);
+        if (v !== undefined) set(out, f.name, v);
       }
     } else if (!c.reading) {
       for (const [index, f] of s.fields.entries()) {
+        const input = (value as Record<string, unknown>)[f.name];
+        if (f.optional && input === undefined) continue;
         // LC=4 is valid for every supported field, including nested aggregates.
         c.u32((f.mustUnderstand || f.key ? 0x80000000 : 0) + 0x40000000 + (f.id ?? index));
         const sizePosition = c.reserve(4, 4), start = c.offset;
-        visit(f.type, c, (value as Record<string, unknown>)[f.name], `${path}.${f.name}`);
+        visit(f.type, c, input, `${path}.${f.name}`);
         c.put32(sizePosition, c.offset - start);
       }
     } else {
       const fields = new Map(s.fields.map((f, index) => [f.id ?? index, f]));
       const seen = new Set<number>();
       while (c.offset < end) {
-        const header = c.u32(), id = header & 0x0fffffff, lc = (header >>> 28) & 7;
+        const { header, id, memberEnd } = readMember(c);
         if (seen.has(id)) fail(path, `duplicate mutable member ID ${id}`); seen.add(id);
-        let size: number;
-        if (lc < 4) size = 2 ** lc;
-        else if (lc === 4) size = c.u32();
-        else { const p = c.offset, n = c.u32(); c.offset = p; size = 4 + n * (lc === 5 ? 1 : lc === 6 ? 4 : 8); }
-        const memberEnd = c.offset + size, field = fields.get(id);
+        const field = fields.get(id);
         c.bounded(memberEnd, () => {
           if (field) {
             set(out, field.name, visit(field.type, c, undefined, `${path}.${field.name}`));
@@ -114,6 +203,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
         });
       }
       for (const f of s.fields) if (!Object.hasOwn(out, f.name)) {
+        if (f.optional) continue;
         if (f.mustUnderstand || f.key) fail(path, `missing must_understand member ${f.id ?? s.fields.indexOf(f)}`);
         set(out, f.name, defaults(f.type));
       }
@@ -123,6 +213,16 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
   return c.version === 2 && ext !== 'final' ? delimited(c, members, ext === 'appendable') : members(c.limit);
 }
 function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
+  if (s.kind === 'union') return union(s, c, value, path);
+  if (s.kind === 'enum') {
+    const kind = s.bitBound <= 8 ? 'uint8' : s.bitBound <= 16 ? 'uint16' : 'uint32';
+    const mask = kind === 'uint8' ? 255 : kind === 'uint16' ? 65535 : 0xffffffff;
+    const image = (n: number) => (n & mask) >>> 0;
+    const literals = Object.values(s.literals);
+    if (!c.reading && !literals.includes(value as number)) fail(path, 'invalid enum value');
+    const raw = visit({ kind }, c, c.reading ? undefined : image(value as number), path);
+    return literals.find(n => image(n) === raw) ?? fail(path, 'invalid enum value');
+  }
   if (s.kind === 'struct') return structure(s, c, value, path);
   if (s.kind === 'string') {
     if (c.reading) {
@@ -186,7 +286,23 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
 function representations(schema: Schema, depth = 0): DataRepresentation[] {
   if (depth > 128) throw new TypeError('Schema nesting exceeds 128 levels');
   let allowed: DataRepresentation[] = ['xcdr1', 'xcdr2'];
-  if (schema.kind === 'struct') {
+  if (schema.kind === 'union') {
+    allowed = allowed.filter(r => schema.representations.includes(r) && (r === 'xcdr2' || schema.extensibility === 'final'));
+    const ids = new Set<number>(), labels = new Set<unknown>();
+    let fallback = false;
+    for (const branch of schema.cases) {
+      if (ids.has(branch.id) || branch.id <= 0 || branch.id > 0x0fffffff || (branch.default && fallback))
+        throw new TypeError('Invalid union member ID or default');
+      ids.add(branch.id);
+      fallback ||= branch.default;
+      for (const label of branch.labels) {
+        if (labels.has(label)) throw new TypeError('Duplicate union label');
+        labels.add(label);
+      }
+      const child = representations(branch.type, depth + 1);
+      allowed = allowed.filter(r => child.includes(r));
+    }
+  } else if (schema.kind === 'struct') {
     const ext = schema.extensibility ?? 'final';
     if (!['final', 'appendable', 'mutable'].includes(ext)) throw new TypeError('Invalid extensibility');
     if (ext !== 'final') allowed = ['xcdr2'];
@@ -196,6 +312,7 @@ function representations(schema: Schema, depth = 0): DataRepresentation[] {
       const id = field.id ?? index;
       if (!Number.isInteger(id) || id < 0 || id > 0x0fffffff || ids.has(id) || names.has(field.name))
         throw new TypeError('Invalid or duplicate struct member ID/name');
+      if (field.optional && field.key) throw new TypeError('Key fields cannot be optional');
       ids.add(id); names.add(field.name);
       const child = representations(field.type, depth + 1); allowed = allowed.filter(r => child.includes(r));
     }
@@ -205,8 +322,8 @@ function representations(schema: Schema, depth = 0): DataRepresentation[] {
 }
 function encoding(schema: Schema, representation: DataRepresentation): number {
   if (representation === 'xcdr1') return 0;
-  return schema.kind === 'struct' && schema.extensibility === 'appendable' ? 8 :
-    schema.kind === 'struct' && schema.extensibility === 'mutable' ? 10 : 6;
+  return (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'appendable' ? 8 :
+    (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'mutable' ? 10 : 6;
 }
 export function createTypeSupport<T>(typeName: string, schema: Schema): TypeSupport<T>;
 export function createTypeSupport<T>(typeName: string, fingerprint: string, schema: Schema): TypeSupport<T>;
@@ -214,18 +331,24 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
   const schema = structuredClone(typeof identity === 'string' ? explicitSchema! : identity);
   const allowed = Object.freeze(representations(schema));
   const defaultRepresentation = allowed[0]!;
-  const extensibility = schema.kind === 'struct' ? schema.extensibility ?? 'final' : 'final';
+  const extensibility = schema.kind === 'struct' || schema.kind === 'union' ? schema.extensibility ?? 'final' : 'final';
   const fingerprint = typeof identity === 'string' ? identity :
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
-  const keyed = schema.kind === 'struct' && schema.fields.some(field => field.key);
+  const keyed = schema.kind === 'union' ? !!schema.key : schema.kind === 'struct' && schema.fields.some(field => field.key);
   return Object.freeze({ typeName, fingerprint, keyed,
     getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
     // Use a full sample with default payload for the native DDS key operations.
     // Cyclone extracts the key and handles representation-specific key ordering.
     serializeInstance(value: Partial<T>, representation: DataRepresentation): Buffer {
+      if (schema.kind === 'union' && schema.key) {
+        const discriminator = (value as { discriminator?: unknown }).discriminator;
+        const branch = activeCase(schema, discriminator);
+        return this.serialize({ discriminator, value: branch && defaults(branch.type) } as T, { representation });
+      }
       if (!keyed || schema.kind !== 'struct') throw new TypeError('Expected a keyed topic');
       const sample = {};
       for (const field of schema.fields) {
+        if (field.optional) continue;
         set(sample, field.name, field.key ? (value as Record<string, unknown>)[field.name] : defaults(field.type));
       }
       return this.serialize(sample as T, { representation });

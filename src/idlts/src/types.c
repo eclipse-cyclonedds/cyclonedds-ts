@@ -49,13 +49,14 @@ static void fail(struct context *ctx, const void *node, const char *message) {
 }
 static void qualified(ts_buffer_t *out, const void *node, const char *separator) {
   const void *parent = idl_parent(node);
+  if (parent && idl_is_typedef(parent)) parent = idl_parent(parent);
   if (parent && idl_is_module(parent)) { qualified(out, parent, separator); ts_append(out, "%s", separator); }
   ts_append(out, "%s", idl_identifier(node));
 }
 static const char *primitive(const void *node) {
   switch (idl_type(node)) {
     case IDL_BOOL: return "boolean";
-    case IDL_OCTET: case IDL_UINT8: return "uint8";
+    case IDL_CHAR: case IDL_OCTET: case IDL_UINT8: return "uint8";
     case IDL_INT8: return "int8";
     case IDL_SHORT: case IDL_INT16: return "int16";
     case IDL_USHORT: case IDL_UINT16: return "uint16";
@@ -70,6 +71,14 @@ static const char *primitive(const void *node) {
 }
 static uint32_t supported_representations(const void *node, size_t depth) {
   if (depth >= MAX_DEPTH) return 0;
+  if (idl_is_alias(node)) return supported_representations(idl_type_spec(node), depth + 1);
+  if (idl_is_union(node)) {
+    const idl_union_t *u = node;
+    uint32_t mask = idl_allowable_data_representations(u);
+    if (u->extensibility.value != IDL_FINAL) mask &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
+    for (const idl_case_t *c = u->cases; c; c = idl_next(c)) mask &= supported_representations(c->type_spec, depth + 1);
+    return mask;
+  }
   if (idl_is_sequence(node)) return supported_representations(((const idl_sequence_t *)node)->type_spec, depth + 1);
   if (!idl_is_struct(node)) return IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2;
   const idl_struct_t *s = node;
@@ -98,14 +107,15 @@ static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_
   } else ts_append(out, "{ ");
   bool first = true;
   for (const idl_member_t *m = s->members; m; m = idl_next(m)) {
-    if (m->optional.value || m->external.value || m->min.annotation || m->max.annotation || m->value.annotation || m->try_construct.annotation) {
-      fail(ctx, m, "optional/external members, custom bounds, defaults and try_construct policies are unsupported"); return;
+    if (m->external.value || m->min.annotation || m->max.annotation || m->value.annotation || m->try_construct.annotation) {
+      fail(ctx, m, "external members, custom bounds, defaults and try_construct policies are unsupported"); return;
     }
     for (const idl_declarator_t *d = m->declarators; d; d = idl_next(d)) {
       if (!first) ts_append(out, schema ? "," : "; ");
       first = false;
       if (schema) ts_append(out, "{\"name\":");
       ts_quote(out, idl_identifier(d));
+      if (m->optional.value) ts_append(out, schema ? ",\"optional\":true" : "?");
       if (schema && m->key.value) ts_append(out, ",\"key\":true");
       if (schema) ts_append(out, ",\"id\":%u,\"mustUnderstand\":%s,\"type\":", d->id.value, m->must_understand.value ? "true" : "false");
       else ts_append(out, ": ");
@@ -115,6 +125,118 @@ static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_
   }
   ts_append(out, schema ? "]}" : " }");
 }
+static void emit_label(struct context *ctx, ts_buffer_t *out, const void *expr, bool schema) {
+  if (idl_is_enumerator(expr)) {
+    ts_append(out, "%d", ((const idl_enumerator_t *)expr)->value.value);
+    return;
+  }
+  const idl_literal_t *l = expr;
+  switch (idl_type(expr)) {
+    case IDL_CHAR: ts_append(out, "%u", (unsigned)(unsigned char)l->value.chr); break;
+    case IDL_BOOL: ts_append(out, "%s", l->value.bln ? "true" : "false"); break;
+    case IDL_INT8: ts_append(out, "%d", l->value.int8); break;
+    case IDL_OCTET: case IDL_UINT8: ts_append(out, "%u", (unsigned)l->value.uint8); break;
+    case IDL_SHORT: case IDL_INT16: ts_append(out, "%d", l->value.int16); break;
+    case IDL_USHORT: case IDL_UINT16: ts_append(out, "%u", (unsigned)l->value.uint16); break;
+    case IDL_LONG: case IDL_INT32: ts_append(out, "%d", l->value.int32); break;
+    case IDL_ULONG: case IDL_UINT32: ts_append(out, "%u", l->value.uint32); break;
+    case IDL_LLONG: case IDL_INT64: ts_append(out, schema ? "\"%lld\"" : "%lldn", (long long)l->value.int64); break;
+    case IDL_ULLONG: case IDL_UINT64: ts_append(out, schema ? "\"%llu\"" : "%llun", (unsigned long long)l->value.uint64); break;
+    default: fail(ctx, expr, "unsupported union label");
+  }
+}
+
+// Finite discriminators can exclude every explicit label from the default arm.
+static void emit_fallback(struct context *ctx, ts_buffer_t *out, const idl_union_t *u, size_t depth) {
+  const void *disc = u->switch_type_spec->type_spec;
+  const void *base = idl_unalias(disc);
+  if (!idl_is_enum(base) && idl_type(base) != IDL_BOOL) {
+    emit_type(ctx, out, disc, NULL, false, depth);
+    return;
+  }
+  ts_append(out, "Exclude<");
+  emit_type(ctx, out, disc, NULL, false, depth);
+  ts_append(out, ", never");
+  for (const idl_case_t *c = u->cases; c; c = idl_next(c)) {
+    for (const idl_case_label_t *l = c->labels; l; l = idl_next(l)) {
+      if (idl_is_default_case_label(l)) continue;
+      ts_append(out, " | ");
+      emit_label(ctx, out, l->const_expr, false);
+    }
+  }
+  ts_append(out, ">");
+}
+
+static void emit_union(struct context *ctx, ts_buffer_t *out, const idl_union_t *u, bool schema, size_t depth) {
+  const idl_switch_type_spec_t *disc = u->switch_type_spec;
+  const uint32_t reps = supported_representations(u, 0);
+  if (!reps || disc->try_construct.annotation) {
+    fail(ctx, u, "unsupported union representation or try_construct"); return;
+  }
+  if (schema) {
+    ts_append(out, "{\"kind\":\"union\",\"typeName\":\"");
+    qualified(out, u, "::");
+    ts_append(out, "\",\"extensibility\":\"%s\",\"representations\":[",
+      u->extensibility.value == IDL_MUTABLE ? "mutable" : u->extensibility.value == IDL_APPENDABLE ? "appendable" : "final");
+    if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR1) ts_append(out, "\"xcdr1\"");
+    if (reps & IDL_DATAREPRESENTATION_FLAG_XCDR2) ts_append(out, "%s\"xcdr2\"", reps & IDL_DATAREPRESENTATION_FLAG_XCDR1 ? "," : "");
+    ts_append(out, "],\"key\":%s,\"discriminator\":", disc->key.value ? "true" : "false");
+    emit_type(ctx, out, disc->type_spec, NULL, true, depth);
+    ts_append(out, ",\"cases\":[");
+  }
+  bool has_default = false;
+  for (const idl_case_t *c = u->cases; c; c = idl_next(c)) {
+    if (c->external.value || c->try_construct.annotation || c->min.annotation || c->max.annotation) {
+      fail(ctx, c, "unsupported union case annotations"); return;
+    }
+    if (c != u->cases) ts_append(out, schema ? "," : " | ");
+    if (schema) {
+      ts_append(out, "{\"name\":");
+      ts_quote(out, idl_identifier(c->declarator));
+      ts_append(out, ",\"id\":%u,\"labels\":[", c->declarator->id.value);
+    } else ts_append(out, "{ discriminator: ");
+    bool first = true, fallback = false;
+    for (const idl_case_label_t *l = c->labels; l; l = idl_next(l)) {
+      if (idl_is_default_case_label(l)) { fallback = has_default = true; continue; }
+      if (!first) ts_append(out, schema ? "," : " | ");
+      emit_label(ctx, out, l->const_expr, schema);
+      first = false;
+    }
+    if (schema) ts_append(out, "],\"default\":%s,\"type\":", fallback ? "true" : "false");
+    else {
+      if (fallback) {
+        if (!first) ts_append(out, " | ");
+        emit_fallback(ctx, out, u, depth);
+      }
+      ts_append(out, "; value: ");
+    }
+    emit_type(ctx, out, c->type_spec, c->declarator, schema, depth);
+    ts_append(out, "}");
+  }
+  if (schema) ts_append(out, "]}");
+  else if (!has_default && u->unused_labels) {
+    ts_append(out, " | { discriminator: ");
+    emit_fallback(ctx, out, u, depth);
+    ts_append(out, "; value?: never }");
+  }
+}
+
+static void emit_enum(ts_buffer_t *out, const idl_enum_t *e, bool schema) {
+  if (schema) {
+    ts_append(out, "{\"kind\":\"enum\",\"typeName\":\"");
+    qualified(out, e, "::");
+    ts_append(out, "\",\"bitBound\":%u,\"defaultValue\":%d,\"extensibility\":\"%s\",\"literals\":{",
+      (unsigned)e->bit_bound.value, e->default_enumerator->value.value,
+      e->extensibility.value == IDL_APPENDABLE ? "appendable" : "final");
+  } else ts_append(out, "{");
+  for (const idl_enumerator_t *v = e->enumerators; v; v = idl_next(v)) {
+    if (v != e->enumerators) ts_append(out, ",");
+    ts_quote(out, idl_identifier(v));
+    ts_append(out, ":%d", v->value.value);
+  }
+  ts_append(out, schema ? "}}" : "}");
+}
+
 static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
                       const idl_declarator_t *decl, bool schema, size_t depth) {
   if (ctx->status) return;
@@ -127,9 +249,28 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
     emit_type(ctx, out, node, NULL, schema, depth + 1);
     ts_append(out, schema ? "}" : ">"); return;
   }
+  if (idl_is_alias(node)) {
+    if (schema) emit_type(ctx, out, idl_type_spec(node), node, true, depth + 1);
+    else qualified(out, node, "_");
+    return;
+  }
+  if (idl_is_enum(node)) {
+    if (schema) emit_enum(out, node, true);
+    else qualified(out, node, "_");
+    return;
+  }
+  if (idl_is_union(node)) {
+    if (!schema && depth) { qualified(out, node, "_"); return; }
+    for (size_t i = 0; i < depth; i++) if (ctx->stack[i] == node) { fail(ctx, node, "recursive unions are unsupported"); return; }
+    ctx->stack[depth] = node;
+    emit_union(ctx, out, node, schema, depth + 1);
+    ctx->stack[depth] = NULL;
+    return;
+  }
   const char *kind = primitive(node);
   if (kind) {
-    if (schema && idl_type(node) == IDL_OCTET) ts_append(out, "{\"kind\":\"uint8\",\"octet\":true}");
+    if (schema && idl_type(node) == IDL_CHAR) ts_append(out, "{\"kind\":\"uint8\",\"char8\":true}");
+    else if (schema && idl_type(node) == IDL_OCTET) ts_append(out, "{\"kind\":\"uint8\",\"octet\":true}");
     else if (schema) ts_append(out, "{\"kind\":\"%s\"}", kind);
     else ts_append(out, "%s", strcmp(kind, "boolean") == 0 ? "boolean" :
       (strcmp(kind, "int64") == 0 || strcmp(kind, "uint64") == 0) ? "bigint" : "number");
@@ -165,7 +306,7 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
   fail(ctx, node, "unsupported IDL type in TypeScript mapping");
 }
 static bool reserve_name(struct context *ctx, const void *node, const char *name) {
-  static const char *reserved[] = { "TypeSupport", "createTypeSupport", "Partial", "Pick", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "await" };
+  static const char *reserved[] = { "TypeSupport", "createTypeSupport", "Partial", "Pick", "Exclude", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "package", "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "await" };
   for (size_t i = 0; i < sizeof(reserved) / sizeof(*reserved); i++)
     if (strcmp(name, reserved[i]) == 0) { fail(ctx, node, "generated TypeScript identifier is reserved"); return false; }
   for (size_t i = 0; i < ctx->count; i++)
@@ -178,10 +319,25 @@ static bool reserve_name(struct context *ctx, const void *node, const char *name
   if (!ctx->names[ctx->count]) { ctx->status = IDL_RETCODE_NO_MEMORY; return false; }
   memcpy(ctx->names[ctx->count++], name, size); return true;
 }
-static void declaration(struct context *ctx, const idl_struct_t *node) {
+static void declaration(struct context *ctx, const void *node) {
   ts_buffer_t name = {0}, full = {0}, schema = {0}, type = {0}, support = {0};
   qualified(&name, node, "_"); qualified(&full, node, "::");
   if (name.status || full.status) { ctx->status = IDL_RETCODE_NO_MEMORY; goto done; }
+  if (idl_is_enum(node) || idl_is_alias(node)) {
+    if (!reserve_name(ctx, node, name.data)) goto done;
+    if (idl_is_enum(node)) {
+      emit_enum(&type, node, false);
+      if (!type.status) {
+        ts_append(ctx->ts, "export const %s = %s as const;\nexport type %s = typeof %s[keyof typeof %s];\n\n", name.data, type.data, name.data, name.data, name.data);
+        ts_append(ctx->js, "export const %s = Object.freeze(%s);\n\n", name.data, type.data);
+      }
+    } else {
+      emit_type(ctx, &type, idl_type_spec(node), node, false, 0);
+      if (!ctx->status && !type.status) ts_append(ctx->ts, "export type %s = %s;\n\n", name.data, type.data);
+    }
+    if (type.status) ctx->status = type.status;
+    goto done;
+  }
   ts_append(&support, "%sType", name.data);
   if (support.status) { ctx->status = support.status; goto done; }
   if (!reserve_name(ctx, node, name.data) || !reserve_name(ctx, node, support.data)) goto done;
@@ -192,8 +348,10 @@ static void declaration(struct context *ctx, const idl_struct_t *node) {
     goto done;
   }
   ts_append(ctx->ts, "export type %s = %s;\nexport const %s: TypeSupport<%s", name.data, type.data, support.data, name.data);
+  if (idl_is_union(node) && ((const idl_union_t *)node)->switch_type_spec->key.value)
+    ts_append(ctx->ts, ", Partial<%s> & Pick<%s, \"discriminator\">", name.data, name.data);
   bool first_key = true;
-  for (const idl_member_t *m = node->members; m; m = idl_next(m)) {
+  for (const idl_member_t *m = idl_is_struct(node) ? ((const idl_struct_t *)node)->members : NULL; m; m = idl_next(m)) {
     if (!m->key.value) continue;
     for (const idl_declarator_t *d = m->declarators; d; d = idl_next(d)) {
       if (first_key) ts_append(ctx->ts, ", Partial<%s> & Pick<%s, ", name.data, name.data);
@@ -213,9 +371,12 @@ static void definitions(struct context *ctx, const void *list, size_t depth) {
   if (depth >= MAX_DEPTH) { fail(ctx, list, "module nesting exceeds 128 levels"); return; }
   for (const void *node = list; node && !ctx->status; node = idl_next(node)) {
     if (idl_is_module(node)) definitions(ctx, ((const idl_module_t *)node)->definitions, depth + 1);
-    else if (idl_is_struct(node)) declaration(ctx, node);
+    else if (idl_is_struct(node) || idl_is_union(node) || idl_is_enum(node)) declaration(ctx, node);
+    else if (idl_is_typedef(node)) {
+      for (const idl_declarator_t *d = ((const idl_typedef_t *)node)->declarators; d; d = idl_next(d)) declaration(ctx, d);
+    }
     // Constants are resolved by Cyclone's frontend (e.g. sequence and array bounds).
-    else if (!idl_is_const(node)) fail(ctx, node, "only modules, constants and struct declarations are supported");
+    else if (!idl_is_const(node)) fail(ctx, node, "unsupported IDL declaration");
   }
 }
 idl_retcode_t ts_generate_types(const idl_pstate_t *pstate, const char *runtime, ts_buffer_t *ts, ts_buffer_t *js) {
@@ -227,7 +388,7 @@ idl_retcode_t ts_generate_types(const idl_pstate_t *pstate, const char *runtime,
   ts_append(ts, "%simport type { TypeSupport } from ", header.data); ts_quote(ts, runtime); ts_append(ts, ";\n\n");
   ts_append(js, "%s\n", header.data); free(header.data);
   definitions(&ctx, pstate->root, 0);
-  if (!ctx.status && !ctx.count) fail(&ctx, pstate->root, "expected at least one struct");
+  if (!ctx.status && !ctx.count) fail(&ctx, pstate->root, "expected at least one type");
   for (size_t i = 0; i < ctx.count; i++) free(ctx.names[i]);
   free(ctx.names);
   return ctx.status ? ctx.status : ts->status ? ts->status : js->status;

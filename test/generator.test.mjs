@@ -39,12 +39,12 @@ test('Cyclone preprocessing resolves includes, macro expressions and scoped cons
 }));
 test('frontend and backend reject unsupported or invalid IDL with source diagnostics', async () => fixture(async dir => {
   const cases = ['@appendable @data_representation(XCDR1) struct X { long n; };',
-    'struct X { @optional long n; };', 'struct X { @external string n; };',
-    'union U switch(long) { case 0: long n; };', 'struct X { Missing x; };',
+    'struct X { @key @optional long n; };', 'struct X { @external string n; };',
+    'union U switch(long) { case 0: long n; case 0: long m; };', 'struct X { Missing x; };',
     'struct X { X recursive; };', 'struct X { long n; long n; };', 'struct X { sequence<long,0> x; };',
     'struct X { long a; }; struct XType { long b; };',
     'module A { struct B { long n; }; }; struct A_B { long n; };',
-    'struct X { long values[2][2]; };', 'enum E { A, B }; struct X { E e; };'];
+    'struct X { long values[2][2]; };', 'enum E { A, A };'];
   for (let i = 0; i < cases.length; i++) {
     const out = join(dir, `bad-${i}`); await mkdir(out);
     await assert.rejects(generate(out, cases[i]), error => {
@@ -114,4 +114,95 @@ test('key fields survive generation and payload defaults do not affect instance 
   assert.deepEqual(DeviceType.deserialize(instance), { ...key, label: '' });
   assert.throws(() => DeviceType.serializeInstance({ id: 7 }, 'xcdr1'));
   assert.throws(() => DeviceType.serializeInstance({ ...key, site: 'too long!' }, 'xcdr1'));
+}));
+
+test('enum aliases, explicit values, array typedefs and union branches compile and round trip', async () => fixture(async dir => {
+  await generate(dir, `
+    module Demo {
+      @bit_bound(8) enum State { @value(-2) Low, @default_literal @value(2) High, Other };
+      typedef State Alias;
+      typedef Alias More;
+      typedef short Pair[2];
+      typedef sequence<Pair, 2> Pairs;
+      union Choice switch(More) {
+        case Low: case High: Pairs points;
+        default: string label;
+      };
+      struct Report { Choice result; @optional Alias previous; };
+    };
+  `, '../../dist/index.js');
+  await writeFile(join(dir, 'usage.ts'), `
+    import { Demo_State, Demo_ReportType, type Demo_Choice, type Demo_More } from './Demo.js';
+    const state: Demo_More = Demo_State.High;
+    const result: Demo_Choice = { discriminator: state, value: [[1, 2]] };
+    Demo_ReportType.serialize({ result });
+    // @ts-expect-error The default string branch cannot be selected by High.
+    const wrong: Demo_Choice = { discriminator: Demo_State.High, value: 'bad' };
+    // @ts-expect-error No enumerator has value 1.
+    const unknownState: Demo_More = 1;
+  `);
+  execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '--strict', '--noEmit', '--skipLibCheck',
+    '--target', 'ES2022', '--module', 'NodeNext', join(dir, 'usage.ts')], { stdio: 'pipe' });
+  const { Demo_State, Demo_ReportType: t } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.deepEqual(Demo_State, { Low: -2, High: 2, Other: 3 });
+  for (const representation of ['xcdr1', 'xcdr2']) for (const endianness of ['little', 'big']) {
+    for (const report of [
+      { result: { discriminator: -2, value: [[1, 2]] }, previous: 2 },
+      { result: { discriminator: 2, value: [] } },
+      { result: { discriminator: 3, value: 'fallback' }, previous: -2 }
+    ]) {
+      const bytes = t.serialize(report, { representation, endianness });
+      assert.deepEqual(t.deserialize(bytes), report);
+      bytes[4] = 1;
+      assert.throws(() => t.deserialize(bytes), /enum/);
+    }
+  }
+  assert.throws(() => t.serialize({ result: { discriminator: 1, value: 'bad' } }), /enum/);
+  assert.throws(() => t.serialize({ result: { discriminator: 2, value: 'bad' } }), /array/);
+  assert.throws(() => t.serialize({ result: { discriminator: 2, value: [[1]] } }), /length/);
+}));
+
+test('mutable and appendable unions, implicit no-value cases and 64-bit labels', async () => fixture(async dir => {
+  await generate(dir, `
+    @mutable union Result switch(long) { case -2: case 4: @id(12) long code; default: @id(8) string why; };
+    @appendable union Flag switch(boolean) { case TRUE: long n; };
+    union Wide switch(unsigned long long) { case 9007199254740993: short n; };
+    union Letter switch(char) { case 'a': long n; };
+    @mutable struct Row { @optional Flag flag; @optional Result result; };
+  `);
+  const { ResultType, FlagType, WideType, LetterType, RowType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  for (const [t, value] of [
+    [FlagType, { discriminator: false }], [WideType, { discriminator: 9007199254740993n, value: -7 }],
+    [LetterType, { discriminator: 97, value: 31 }],
+    [ResultType, { discriminator: -2, value: 9 }], [ResultType, { discriminator: 99, value: 'default' }],
+    [RowType, {}], [RowType, { flag: { discriminator: false }, result: { discriminator: 4, value: 10 } }]
+  ]) assert.deepEqual(t.deserialize(t.serialize(value)), value);
+  assert.throws(() => FlagType.serialize({ discriminator: false, value: 1 }), /no active branch/);
+  assert.throws(() => FlagType.serialize({ discriminator: true }), /number/);
+  const bytes = ResultType.serialize({ discriminator: 4, value: 1 });
+  bytes[20] = 77;
+  assert.throws(() => ResultType.deserialize(bytes), /union member/);
+}));
+
+test('optional headers, presence flags and omitted members preserve following fields', async () => fixture(async dir => {
+  await generate(dir, `
+    struct Opt { @optional @id(7) long num; boolean tail; };
+    @appendable struct Added { long id; @optional string description; };
+    @mutable struct Update { @optional @must_understand boolean enabled; };
+  `);
+  const { OptType, AddedType, UpdateType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  const absent = { tail: true };
+  assert.deepEqual(OptType.deserialize(Buffer.from('000100000700000001', 'hex')), absent);
+  assert.deepEqual(OptType.deserialize(Buffer.from('00010000070004002a00000001', 'hex')), { num: 42, tail: true });
+  const bytes = OptType.serialize({ num: 0, tail: true });
+  assert.equal(bytes.toString('hex'), '00010000017f080007000000040000000000000001');
+  bytes.writeUInt32LE(12, 12);
+  assert.throws(() => OptType.deserialize(bytes), /boundary/);
+  const xcdr2 = OptType.serialize(absent, { representation: 'xcdr2' });
+  assert.equal(xcdr2.toString('hex'), '000700000001');
+  xcdr2[4] = 2;
+  assert.throws(() => OptType.deserialize(xcdr2), /boolean/);
+  assert.deepEqual(AddedType.deserialize(Buffer.from('00090000040000002a000000', 'hex')), { id: 42 });
+  for (const value of [{}, { enabled: false }])
+    assert.deepEqual(UpdateType.deserialize(UpdateType.serialize(value)), value);
 }));
