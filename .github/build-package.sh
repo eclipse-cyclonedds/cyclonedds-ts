@@ -13,6 +13,23 @@ suffix=$(node -p 'process.platform === "win32" ? ".exe" : ""')
 export DDSTS_C_PEER="./build/interop/ddsts_c_peer$suffix"
 export DDSTS_XCDR_PEER="./build/interop/ddsts_xcdr_peer$suffix"
 npm run test:integration
+# Reuse the generated types from test:integration.
+node --expose-gc test/qa/stress.mjs --cycles 10
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    if [ -f /etc/debian_version ]; then
+      node test/qa/serialization.mjs
+      apt-get install -y --no-install-recommends python3-venv
+      python3 -m venv build/qa-venv
+      build/qa-venv/bin/python -m pip install --only-binary=:all: -r test/qa/requirements.txt
+      DDSTS_PYTHON="$PWD/build/qa-venv/bin/python" node --test test/qa/interop.mjs
+    fi ;;
+  Linux-aarch64)
+    if [ -f /etc/debian_version ]; then
+      apt-get install -y --no-install-recommends valgrind
+      sh test/qa/leaks.sh
+    fi ;;
+esac
 npm run benchmark -- --json build/benchmark.json
 npm run package:platform -- --artifacts build/native-artifacts-Release.json --core-source build/source
 npm run test:package

@@ -23,6 +23,9 @@ struct Entity {
   uint32_t representation = 0;
   bool keyed = false;
   uint32_t allowed = 0;
+  // Derived XCDR2 reader types can use a different instance map from the
+  // topic type used by dds_lookup_instance. Only index handles, never loans.
+  std::multimap<uint32_t, dds_instance_handle_t> observed{};
   std::map<dds_instance_handle_t, bool> handles{}; // true for explicit registration
 };
 void check(dds_return_t code) {
@@ -263,6 +266,25 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
         if (!sample || !ddsi_serdata_to_sample(data.get(), sample.get(), nullptr, nullptr))
           throw std::invalid_argument("Cannot decode instance sample");
         handle = dds_lookup_instance(e.handle, sample.get());
+        // A remote writer has no local endpoint on which to retry lookup.
+        // Confirm both liveness and full key equality, including hash collisions.
+        if (e.kind == Kind::Reader && !e.observed.empty()) {
+          const auto range = e.observed.equal_range(data->hash);
+          for (auto it = range.first; it != range.second;) {
+            std::unique_ptr<void, decltype(release)> key(ddsi_sertype_alloc_sample(e.type), release);
+            if (!key) throw std::bad_alloc();
+            if (dds_instance_get_key(e.handle, it->second, key.get()) != DDS_RETCODE_OK) {
+              it = e.observed.erase(it);
+              continue;
+            }
+            decltype(data) candidate(ddsi_serdata_from_sample(e.type, SDK_KEY, key.get()), ddsi_serdata_unref);
+            if (candidate && ddsi_serdata_eqkey(candidate.get(), data.get())) {
+              handle = it->second;
+              break;
+            }
+            ++it;
+          }
+        }
         // Cyclone 11.1 reader lookup uses the topic representation. Locally
         // delivered XCDR2 samples can instead use the writer's derived type.
         if (!handle && e.kind == Kind::Reader) {
@@ -386,7 +408,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
   }
   Napi::Value receive(const Napi::CallbackInfo &info) {
     return guard(info, [&]() -> Napi::Value {
-      const auto &r = get(info[0], Kind::Reader);
+      auto &r = get(info[0], Kind::Reader);
       const auto max = integer(info[1], 1, 65536);
       const auto mask = integer(info[2], 1, DDS_ANY_STATE);
       const bool take = info[3].As<Napi::Boolean>().Value();
@@ -401,6 +423,15 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       auto result = Napi::Array::New(info.Env()); uint32_t index = 0;
       for (int32_t i = 0; i < count; i++) {
         const auto &m = meta[i];
+        if (r.keyed && r.representation == 2 && data[i]) {
+          const auto hash = data[i]->hash;
+          const auto range = r.observed.equal_range(hash);
+          auto it = range.first;
+          while (it != range.second && it->second != m.instance_handle) ++it;
+          if (m.instance_state == DDS_ALIVE_INSTANCE_STATE) {
+            if (it == range.second) r.observed.emplace(hash, m.instance_handle);
+          } else if (it != range.second) r.observed.erase(it);
+        }
         Napi::Value value = info.Env().Undefined();
         if (m.valid_data && data[i]) {
           auto size = ddsi_serdata_size(data[i]);

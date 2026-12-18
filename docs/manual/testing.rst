@@ -37,6 +37,78 @@ The integration suite uses UDP discovery. The two environment variables
 enable independent C peers for cross-language tests. Check the skipped
 test count before accepting results.
 
+Quality assurance
+-----------------
+
+Run these commands from the checkout after the native build. Each npm
+command rebuilds the TypeScript code and generates its IDL fixtures.
+
+Stress delivery and shutdown
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ npm run test:stress -- --cycles 100 --bursts 16 --batch 64
+
+Each cycle creates a participant and sends bursts to two reliable readers.
+The defaults above exercise 204,800 deliveries. The test checks ordering,
+payloads, WaitSet wakeups, listener callbacks and keyed instance transitions.
+It closes entities with pending work and checks that no further callbacks
+arrive. Cycles alternate between XCDR2 and XCDR1. The run has a ten-minute
+timeout. JSON output includes resident memory, JavaScript heap usage and
+external memory in bytes after explicit garbage collection. Use these
+samples to investigate growth across cycles.
+
+Check native allocations
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use Linux with Valgrind installed and the same Node.js 22 runtime as the
+Debian CI image. The test runs a shorter stress workload under Memcheck.
+
+.. code-block:: console
+
+   $ npm run test:leaks
+   $ npm run test:leaks -- --cycles 20
+
+Memcheck exits with code 42 for unsuppressed memory errors and definitely
+or indirectly lost allocations. Inspect possible losses and reachable
+allocations separately. The suppression file in ``test/qa/v8.supp`` covers
+conditional branches in two V8 stack scanners. It suppresses no leak
+reports. A clean run covers only the paths exercised by that workload.
+
+Replay serialization failures
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ npm run test:fuzz -- --seed 12648430 --iterations 10000
+
+The generator samples bounded strings, octets, integer limits, floating
+point values, nested structures, unions and optional fields. It checks
+each supported representation in both byte orders, decodes at nonzero
+buffer offsets, compares re-encoded bytes and tests truncated frames.
+The seed is a nonzero unsigned 32-bit integer. To reproduce a failure,
+use the reported seed and set the iteration count to the reported
+one-based iteration number.
+
+Exchange samples with Python
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ python3 -m venv build/qa-venv
+   $ build/qa-venv/bin/python -m pip install --only-binary=:all: -r test/qa/requirements.txt
+   $ DDSTS_PYTHON="$PWD/build/qa-venv/bin/python" npm run test:python
+
+The default interpreter is ``python3``. Both processes need UDP discovery
+on domain 0. The Python peer declares ``Devices::Reading`` independently
+and exchanges Unicode strings, a composite key and disposal notifications
+with TypeScript. The reader requires exact type validation. The tests
+exercise XCDR1, XCDR2 and an XCDR2 writer with a default reader.
+
+Release checks run ten stress cycles per platform. Debian x64 also runs
+the seeded generator and the Python peer. Debian ARM64 runs Memcheck.
+
 Run benchmarks
 --------------
 
