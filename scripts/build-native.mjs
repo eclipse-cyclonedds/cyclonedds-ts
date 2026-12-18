@@ -14,7 +14,8 @@ let headers = process.env.NODE_INCLUDE_DIR ?? resolve(dirname(process.execPath),
 if (windows) {
   const arch = { arm64: 'ARM64', x64: 'x64' }[process.arch];
   if (!arch) throw Error('Windows builds require x64 or ARM64 Node.js');
-  options.push('-G', 'Visual Studio 17 2022', '-A', arch);
+  // CMake discovers the installed Visual Studio version on the runner.
+  options.push('-A', arch);
   let library = process.env.NODE_LIBRARY;
   if (!process.env.NODE_INCLUDE_DIR || !library) {
     const cache = join(out, 'node-dev');

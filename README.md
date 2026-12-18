@@ -120,7 +120,7 @@ cmake --build build --parallel
 npm run generate:example
 ```
 
-`NODE_INCLUDE_DIR` must contain `node_api.h`. Use your Node installation's development headers (for example `/usr/include/node` on many Linux systems); Node-API version 8 is used. On Windows also supply `-DNODE_LIBRARY=C:/path/to/node.lib`. The release helper `npm run build:native -- path/to/cyclonedds` selects Visual Studio 2022 for the current Node architecture and uses npm’s bundled node-gyp to obtain matching headers and node.lib. Set both `NODE_INCLUDE_DIR` and `NODE_LIBRARY` for an offline Windows build. Use `--config Release` for manual Visual Studio builds.
+`NODE_INCLUDE_DIR` must contain `node_api.h`. Use your Node installation's development headers (for example `/usr/include/node` on many Linux systems); Node-API version 8 is used. On Windows also supply `-DNODE_LIBRARY=C:/path/to/node.lib`. The release helper `npm run build:native -- path/to/cyclonedds` selects Visual Studio for the current Node architecture and uses npm’s bundled node-gyp to obtain matching headers and node.lib. Set both `NODE_INCLUDE_DIR` and `NODE_LIBRARY` for an offline Windows build. Use `--config Release` for manual Visual Studio builds.
 
 Use a fresh build directory when switching core branches or versions so cached tools and libraries cannot come from a previous installation.
 
