@@ -13,8 +13,11 @@ for (const [support, dataRepresentation, value, key, other] of [
     const participant = new DomainParticipant();
     try {
       const topic = participant.createTopic(`Devices_${process.pid}_${dataRepresentation}`, support);
+      if (support.extensibility === 'mutable')
+        assert.throws(() => topic.createReader({ typeConsistency: { preventTypeWidening: true } }), /key-only/);
       const writer = topic.createWriter({ dataRepresentation, autodisposeUnregisteredInstances: false });
-      const reader = topic.createReader({ dataRepresentation });
+      const reader = topic.createReader({ dataRepresentation,
+        typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
       assert.equal(writer.lookupInstance(key), undefined);
       assert.throws(() => writer.registerInstance({}));
       const handle = writer.registerInstance(key);

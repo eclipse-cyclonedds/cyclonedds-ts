@@ -171,6 +171,8 @@ test('mutable and appendable unions, implicit no-value cases and 64-bit labels',
     @mutable struct Row { @optional Flag flag; @optional Result result; };
   `);
   const { ResultType, FlagType, WideType, LetterType, RowType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.equal(WideType.xtypes, undefined);
+  assert.ok(FlagType.xtypes);
   for (const [t, value] of [
     [FlagType, { discriminator: false }], [WideType, { discriminator: 9007199254740993n, value: -7 }],
     [LetterType, { discriminator: 97, value: 31 }],
@@ -205,4 +207,20 @@ test('optional headers, presence flags and omitted members preserve following fi
   assert.deepEqual(AddedType.deserialize(Buffer.from('00090000040000002a000000', 'hex')), { id: 42 });
   for (const value of [{}, { enabled: false }])
     assert.deepEqual(UpdateType.deserialize(UpdateType.serialize(value)), value);
+}));
+
+test('XTypes metadata includes nested dependencies and honors idlc -t', async () => fixture(async dir => {
+  const idl = 'module Meta { struct Point { long x; }; struct Frame { Point p; }; };';
+  const file = pathToFileURL(join(dir, 'Demo.mjs'));
+  await generate(dir, idl);
+  const { Meta_PointType: point, Meta_FrameType: frame } = await import(file.href + '?with');
+  assert.match(frame.xtypes.typeInformation, /^[0-9a-f]+$/);
+  assert.ok(frame.xtypes.typeMapping.length > point.xtypes.typeMapping.length);
+  assert.notEqual(frame.xtypes.typeInformation, point.xtypes.typeInformation);
+  assert.ok(Object.isFrozen(frame.xtypes));
+  await generate(dir, idl, runtime, ['-t']);
+  const { Meta_FrameType: bare } = await import(file.href + '?without');
+  assert.equal(bare.xtypes, undefined);
+  const sample = { p: { x: 9 } };
+  assert.deepEqual(frame.serialize(sample), bare.serialize(sample));
 }));

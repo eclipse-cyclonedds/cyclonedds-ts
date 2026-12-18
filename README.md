@@ -210,9 +210,9 @@ try {
 }
 ```
 
-`write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` polls using timers (10 ms by default), supports cancellation, and does not block Node while waiting. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms when reliability is explicitly set).
+`write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` polls using timers (10 ms by default), supports cancellation, and does not block Node while waiting. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms by default for explicit reliable delivery).
 
-Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. Use `try/finally` for deterministic cleanup. Endpoint QoS currently exposes reliability, volatile/transient-local durability, keep-last history depth, and data representation; omitted settings use Cyclone's defaults.
+Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. Use `try/finally` for deterministic cleanup. See [Endpoint QoS](#endpoint-qos) for the available policies.
 
 Run the example in two terminals, starting the subscriber first:
 
@@ -237,6 +237,69 @@ npm start
 ```
 
 Start a second app instance or `npm run peer` to exchange DDS messages. See the example README for configuration, native binary packaging, and testing instructions.
+
+## XTypes discovery and compatibility
+
+Regenerate your IDL mappings to enable XTypes. With Cyclone DDS type library support, `idlts` embeds the compiler's serialized TypeInformation and TypeMapping in each generated struct and union type support. The mapping contains Minimal and Complete TypeObjects and their dependencies. Both keyed and unkeyed endpoints advertise the compiler's type identity. Cyclone handles type discovery and assignability checks. The TypeScript codec still handles the payload.
+
+Use a reader's `typeConsistency` policy to control which writers can match. For example, these endpoints share a partition and require an exact type match.
+
+```ts
+const writer = topic.createWriter({
+  partitions: ['factory/east'],
+  reliability: 'reliable',
+  maxBlockingTimeMs: 200,
+  deadlineMs: 500
+});
+
+const reader = topic.createReader({
+  partitions: ['factory/*'],
+  reliability: 'reliable',
+  deadlineMs: 1000,
+  typeConsistency: {
+    kind: 'disallow-coercion',
+    forceTypeValidation: true
+  }
+});
+
+console.log(reader.matchedCount);
+for (const peer of reader.matchedEndpoints()) {
+  console.log(peer.topicName, peer.typeName, peer.minimalTypeId, peer.completeTypeId);
+}
+console.log(reader.incompatibleQosStatus());
+```
+
+Discovery is asynchronous. `matchedCount` and `matchedEndpoints()` are snapshots, and a peer may disappear between calls. Each result includes a local `bigint` endpoint handle. Type identifiers are absent when the peer supplies no type information. On a writer these APIs report readers, and on a reader they report writers.
+
+- `allow-coercion` (the default) lets Cyclone match assignable schemas, including supported appendable and mutable evolution. It accepts the boolean options `ignoreSequenceBounds`, `ignoreStringBounds`, `ignoreMemberNames` and `preventTypeWidening`. The first two default to true and the others to false. The local codec always enforces its own bounds.
+- `disallow-coercion` requires equal Minimal TypeIdentifiers when available. Set `forceTypeValidation: true` with either mode to reject peers without type information. Otherwise Cyclone can fall back to type names.
+- Cyclone DDS 11.1 can discard key-only lifecycle messages when `preventTypeWidening: true` is set on a keyed mutable reader. The wrapper rejects that combination. Use `disallow-coercion` for exact matching.
+- `TypeSupport.xtypes` exposes the hex-encoded `typeInformation` and `typeMapping` blobs. Pass `-t` to omit generated metadata. Unkeyed mappings without metadata use name-based discovery. Keyed topics still require the native dynamic type API and may advertise its derived metadata. A union label outside the signed 32-bit TypeObject range causes a generator warning and omission of metadata for that union and containing types.
+
+## Endpoint QoS
+
+Set policies when creating a reader or writer. Durations use whole milliseconds. Omit a setting to use the native default unless a wrapper default is listed below.
+
+| Policy | Applies to | Values and behavior |
+|---|---|---|
+| `partitions` | Both | Array of partition names on the implicit publisher or subscriber. Supports DDS wildcards. |
+| `reliability`, `maxBlockingTimeMs` | Both | `best-effort` or `reliable`. Explicit reliable delivery defaults to 100 ms maximum blocking time. |
+| `durability` | Both | `volatile` or `transient-local` |
+| `history`, `historyDepth` | Both | `keep-last` with a positive depth, or `keep-all` without a depth |
+| `resourceLimits` | Both | Positive `maxSamples`, `maxInstances` and `maxSamplesPerInstance`. Omitted limits are unlimited. |
+| `deadlineMs`, `latencyBudgetMs` | Both | The writer's offered duration must be at most the reader's requested duration. |
+| `liveliness`, `livelinessLeaseDurationMs` | Both | `automatic`, `manual-by-participant` or `manual-by-topic`. For manual modes call `participant.assertLiveliness()` or `writer.assertLiveliness()` within the lease. |
+| `ownership` | Both | `shared` or `exclusive` |
+| `destinationOrder` | Both | `reception-timestamp` or `source-timestamp` |
+| `dataRepresentation` | Both | `xcdr1` or `xcdr2`, subject to IDL restrictions |
+| `typeConsistency` | Reader | XTypes matching rules described above |
+| `timeBasedFilterMs` | Reader | Minimum separation per instance, no greater than the deadline |
+| `lifespanMs` | Writer | Maximum age of samples |
+| `ownershipStrength` | Writer | Signed 32-bit strength for exclusive ownership |
+| `transportPriority` | Writer | Signed 32-bit transport hint |
+| `autodisposeUnregisteredInstances` | Writer | Automatically dispose on unregister, true by default |
+
+Use `incompatibleQosStatus()` on either endpoint to inspect `totalCount`, `totalCountChange`, `lastPolicyId` and `lastPolicy`. Reading the status resets the change count. Disjoint partitions prevent matching without generating a QoS incompatibility event.
 
 ## Keyed topics and instance lifecycle
 
@@ -363,9 +426,7 @@ Supported IDL: preprocessing/includes, macro definitions, constants in bounds, m
 
 The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
 
-Not yet implemented: `#pragma keylist`, XCDR1 appendable/mutable encoding, exported constant values, struct inheritance, external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. For unkeyed topics, discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Keyed topics use the native dynamic type API. Full XTypes interoperability across vendors remains unverified.
-
-This is an initial implementation, not a production-complete DDS API. Next steps are generated XTypes metadata, broader IDL coverage, and native event-driven receive notifications.
+Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, exported constant values, struct inheritance, external members, wide characters/strings, recursive types, listeners/waitsets and loaned buffers. The binding requires a local mapping to decode samples. It does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C peers. Other DDS vendors remain unverified.
 
 ## Verification
 
@@ -383,7 +444,7 @@ DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
   DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer" npm run test:integration
 ```
 
-Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` checks enums, typedefs, unions and optional members in both XCDR1 and XCDR2, plus XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
+The integration suite checks strict and assignable type matching, same-name schema conflicts, name-only peers, partition wildcards, deadline and latency incompatibility, ownership, history, liveliness and time-based filtering. Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` checks enums, typedefs, unions and optional members in both XCDR1 and XCDR2, plus XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
 
 ## Assemble npm releases
 

@@ -12,6 +12,8 @@ int main(void) {
   dds_qset_reliability(qos, DDS_RELIABILITY_RELIABLE, DDS_MSECS(100));
   dds_data_representation_id_t rep = DDS_DATA_REPRESENTATION_XCDR1;
   dds_qset_data_representation(qos, 1, &rep);
+  dds_qset_partition1(qos, "ts-interop");
+  dds_qset_type_consistency(qos, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, false, true, true);
   dds_entity_t reader = dds_create_reader(p, out, qos, NULL);
   dds_entity_t writer = dds_create_writer(p, back, qos, NULL);
   dds_delete_qos(qos);

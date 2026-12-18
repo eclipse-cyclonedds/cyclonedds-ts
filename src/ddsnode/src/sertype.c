@@ -1,12 +1,19 @@
 #include "sertype.h"
 #include <dds/dds.h>
 #include <dds/ddsi/ddsi_radmin.h>
+#ifdef DDS_HAS_TYPELIB
+#include <dds/ddsi/ddsi_typelib.h>
+#include <dds/ddsrt/heap.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
 
 #define MAX_CDR (16u * 1024u * 1024u)
-struct ts_type { struct ddsi_sertype base; char fingerprint[65]; uint32_t extensibility; };
+struct ts_type { struct ddsi_sertype base; char fingerprint[65]; uint32_t extensibility;
+  struct ddsts_metadata meta;
+  unsigned char storage[];
+};
 struct ts_data { struct ddsi_serdata base; uint32_t size; unsigned char bytes[]; };
 /* Samples, if requested by Cyclone itself, are opaque CDR blobs. */
 struct ts_sample { size_t size; unsigned char *bytes; };
@@ -119,8 +126,46 @@ static void free_samples(const struct ddsi_sertype *t, void **ptrs, size_t count
   for (size_t i = 0; i < count; i++) { struct ts_sample *s = ptrs[i]; free(s->bytes); s->bytes = NULL; s->size = 0; }
   if ((op & DDS_FREE_ALL_BIT) && count) dds_free(ptrs[0]);
 }
+bool ddsts_metadata_valid(const char *name, const struct ddsts_metadata *meta) {
+  if (!meta->info.sz && !meta->map.sz) return true;
+#ifdef DDS_HAS_TYPELIB
+  ddsi_typeinfo_t *info = ddsi_typeinfo_deser(meta->info.data, meta->info.sz);
+  if (!info) return false;
+  ddsi_typemap_t *map = ddsi_typemap_deser(meta->map.data, meta->map.sz);
+  const ddsi_typeid_t *id = ddsi_typeinfo_complete_typeid(info);
+  const char *actual = map && id ? ddsi_typemap_get_type_name(map, id) : NULL;
+  const bool valid = actual && strcmp(name, actual) == 0;
+  if (map) { ddsi_typemap_fini(map); ddsrt_free(map); }
+  ddsi_typeinfo_free(info);
+  return valid;
+#else
+  (void)name;
+  return false;
+#endif
+}
+
+#ifdef DDS_HAS_TYPELIB
+// Each callback transfers a fresh object to Cyclone's type library.
+static ddsi_typeinfo_t *type_info(const struct ddsi_sertype *t) {
+  const struct dds_type_meta_ser *info = &((const struct ts_type *)t)->meta.info;
+  return ddsi_typeinfo_deser(info->data, info->sz);
+}
+static ddsi_typemap_t *type_map(const struct ddsi_sertype *t) {
+  const struct dds_type_meta_ser *map = &((const struct ts_type *)t)->meta.map;
+  return ddsi_typemap_deser(map->data, map->sz);
+}
+static ddsi_typeid_t *type_id(const struct ddsi_sertype *t, ddsi_typeid_kind_t kind) {
+  ddsi_typeinfo_t *info = type_info(t);
+  if (!info) return NULL;
+  ddsi_typeid_t *id = ddsi_typeinfo_typeid(info, kind);
+  ddsi_typeinfo_free(info);
+  return id;
+}
+#endif
 static bool equal_type(const struct ddsi_sertype *a, const struct ddsi_sertype *b) {
-  return a->allowed_data_representation == b->allowed_data_representation &&
+  const struct ddsts_metadata *x = &((const struct ts_type *)a)->meta, *y = &((const struct ts_type *)b)->meta;
+  return x->info.sz == y->info.sz && (!x->info.sz || !memcmp(x->info.data, y->info.data, x->info.sz)) &&
+    a->allowed_data_representation == b->allowed_data_representation &&
     ((const struct ts_type *)a)->extensibility == ((const struct ts_type *)b)->extensibility &&
     strcmp(((const struct ts_type *)a)->fingerprint, ((const struct ts_type *)b)->fingerprint) == 0;
 }
@@ -129,13 +174,24 @@ static uint32_t hash_type(const struct ddsi_sertype *t) {
   uint32_t h = 2166136261u; while (*p) h = (h ^ *p++) * 16777619u; return h;
 }
 static const struct ddsi_sertype_ops type_ops = {
+#ifdef DDS_HAS_TYPELIB
+  .type_id = type_id, .type_info = type_info, .type_map = type_map,
+#endif
   .version = ddsi_sertype_v0, .free = type_free, .zero_samples = zero_samples,
   .realloc_samples = realloc_samples, .free_samples = free_samples, .equal = equal_type, .hash = hash_type
 };
-struct ddsi_sertype *ddsts_type_new(const char *name, const char *fingerprint, uint32_t representations, uint32_t extensibility) {
+struct ddsi_sertype *ddsts_type_new(const char *name, const char *fingerprint, uint32_t representations, uint32_t extensibility, const struct ddsts_metadata *meta) {
   if (strlen(fingerprint) != 64 || representations == 0 || (representations & ~(DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) || extensibility > 2 ||
       (extensibility != 0 && (representations & DDS_DATA_REPRESENTATION_FLAG_XCDR1))) return NULL;
-  struct ts_type *t = calloc(1, sizeof(*t)); if (!t) return NULL;
+  if (meta->info.sz > MAX_CDR || meta->map.sz > MAX_CDR) return NULL;
+  struct ts_type *t = calloc(1, sizeof(*t) + meta->info.sz + meta->map.sz);
+  if (!t) return NULL;
+  if (meta->info.sz) {
+    memcpy(t->storage, meta->info.data, meta->info.sz);
+    memcpy(t->storage + meta->info.sz, meta->map.data, meta->map.sz);
+    t->meta.info = (struct dds_type_meta_ser){ t->storage, meta->info.sz };
+    t->meta.map = (struct dds_type_meta_ser){ t->storage + meta->info.sz, meta->map.sz };
+  }
   memcpy(t->fingerprint, fingerprint, 65);
   t->extensibility = extensibility;
   ddsi_sertype_init_props(&t->base, name, &type_ops, &data_ops, sizeof(struct ts_sample),

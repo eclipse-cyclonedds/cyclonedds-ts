@@ -4,6 +4,8 @@ import type { TypeSupport } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
+/** Hex-encoded XCDR2 metadata provided by Cyclone idlc. */
+export interface XTypesMetadata { readonly typeInformation: string; readonly typeMapping: string }
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
 export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly mustUnderstand?: boolean }
 export interface UnionCase {
@@ -325,17 +327,21 @@ function encoding(schema: Schema, representation: DataRepresentation): number {
   return (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'appendable' ? 8 :
     (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'mutable' ? 10 : 6;
 }
-export function createTypeSupport<T>(typeName: string, schema: Schema): TypeSupport<T>;
+export function createTypeSupport<T>(typeName: string, schema: Schema, metadata?: XTypesMetadata): TypeSupport<T>;
 export function createTypeSupport<T>(typeName: string, fingerprint: string, schema: Schema): TypeSupport<T>;
-export function createTypeSupport<T>(typeName: string, identity: string | Schema, explicitSchema?: Schema): TypeSupport<T> {
-  const schema = structuredClone(typeof identity === 'string' ? explicitSchema! : identity);
+export function createTypeSupport<T>(typeName: string, identity: string | Schema, third?: Schema | XTypesMetadata): TypeSupport<T> {
+  const schema = structuredClone(typeof identity === 'string' ? third as Schema : identity);
+  const metadata = typeof identity !== 'string' && third && 'typeInformation' in third ? Object.freeze({ ...third }) : undefined;
+  if (metadata && ![metadata.typeInformation, metadata.typeMapping].every(hex =>
+    typeof hex === 'string' && hex.length > 0 && hex.length % 2 === 0 && !/[^0-9a-f]/i.test(hex)))
+    throw new TypeError('Invalid XTypes metadata');
   const allowed = Object.freeze(representations(schema));
   const defaultRepresentation = allowed[0]!;
   const extensibility = schema.kind === 'struct' || schema.kind === 'union' ? schema.extensibility ?? 'final' : 'final';
   const fingerprint = typeof identity === 'string' ? identity :
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
   const keyed = schema.kind === 'union' ? !!schema.key : schema.kind === 'struct' && schema.fields.some(field => field.key);
-  return Object.freeze({ typeName, fingerprint, keyed,
+  return Object.freeze({ typeName, fingerprint, keyed, ...(metadata && { xtypes: metadata }),
     getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
     // Use a full sample with default payload for the native DDS key operations.
     // Cyclone extracts the key and handles representation-specific key ordering.

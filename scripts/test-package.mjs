@@ -88,8 +88,10 @@ import { MessageType, State } from './generated/Message.mjs';
 const participant = new DomainParticipant();
 try {
   const topic = participant.createTopic('DDSTS_Package_' + process.pid, MessageType);
-  const reader = topic.createReader({ reliability: 'reliable' });
-  const writer = topic.createWriter({ reliability: 'reliable' });
+  assert.ok(MessageType.xtypes.typeMapping);
+  const reader = topic.createReader({ reliability: 'reliable', partitions: ['smoke'],
+    typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
+  const writer = topic.createWriter({ reliability: 'reliable', partitions: ['smoke'] });
   const value = { id: 42, payload: { discriminator: State.Ready, value: 'self-contained npm package' }, prior: State.Busy };
   const handle = writer.registerInstance({ id: value.id });
   let received;
@@ -100,6 +102,7 @@ try {
     received = reader.take()[0];
   }
   assert.deepEqual(received, value);
+  assert.ok(reader.matchedEndpoints()[0].completeTypeId);
   assert.equal(reader.lookupInstance(value), handle);
   writer.dispose(handle);
   assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
