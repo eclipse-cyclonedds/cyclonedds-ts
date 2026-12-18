@@ -42,6 +42,7 @@ struct context {
   bool wide_labels;
   ts_buffer_t *ts, *js;
   const void *stack[MAX_DEPTH];
+  bool optional_edge[MAX_DEPTH];
   char **names;
   size_t count;
   idl_retcode_t status;
@@ -59,6 +60,7 @@ static void qualified(ts_buffer_t *out, const void *node, const char *separator)
 static const char *primitive(const void *node) {
   switch (idl_type(node)) {
     case IDL_BOOL: return "boolean";
+    case IDL_WCHAR: return "wchar";
     case IDL_CHAR: case IDL_OCTET: case IDL_UINT8: return "uint8";
     case IDL_INT8: return "int8";
     case IDL_SHORT: case IDL_INT16: return "int16";
@@ -72,33 +74,33 @@ static const char *primitive(const void *node) {
     default: return NULL;
   }
 }
-static uint32_t collect_reps(const void *node, const void **stack, size_t depth) {
+static uint32_t collect_reps(const void *node, const void **stack, size_t depth, bool bounded) {
   if (depth >= MAX_DEPTH) return 0;
   if (idl_is_forward(node)) node = ((const idl_forward_t *)node)->type_spec;
   if (!node) return 0;
   for (size_t i = 0; i < depth; ++i)
     if (stack[i] == node) return IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2;
   stack[depth] = node;
-  if (idl_is_alias(node)) return collect_reps(idl_type_spec(node), stack, depth + 1);
+  if (idl_is_alias(node)) return collect_reps(idl_type_spec(node), stack, depth + 1, bounded);
   if (idl_is_union(node)) {
     const idl_union_t *u = node;
     uint32_t mask = idl_allowable_data_representations(u);
-    if (u->extensibility.value != IDL_FINAL) mask &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
-    for (const idl_case_t *c = u->cases; c; c = idl_next(c)) mask &= collect_reps(c->type_spec, stack, depth + 1);
+    if (!bounded && u->extensibility.value == IDL_APPENDABLE) mask &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
+    for (const idl_case_t *c = u->cases; c; c = idl_next(c)) mask &= collect_reps(c->type_spec, stack, depth + 1, false);
     return mask;
   }
-  if (idl_is_sequence(node)) return collect_reps(((const idl_sequence_t *)node)->type_spec, stack, depth + 1);
+  if (idl_is_sequence(node)) return collect_reps(((const idl_sequence_t *)node)->type_spec, stack, depth + 1, false);
   if (!idl_is_struct(node)) return IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2;
   const idl_struct_t *s = node;
   uint32_t reps = idl_allowable_data_representations(s);
-  if (s->extensibility.value != IDL_FINAL) reps &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
-  if (s->inherit_spec) reps &= collect_reps(s->inherit_spec->base, stack, depth + 1);
-  for (const idl_member_t *m = s->members; m; m = idl_next(m)) reps &= collect_reps(m->type_spec, stack, depth + 1);
+  if (!bounded && s->extensibility.value == IDL_APPENDABLE) reps &= IDL_DATAREPRESENTATION_FLAG_XCDR2;
+  if (s->inherit_spec) reps &= collect_reps(s->inherit_spec->base, stack, depth + 1, bounded);
+  for (const idl_member_t *m = s->members; m; m = idl_next(m)) reps &= collect_reps(m->type_spec, stack, depth + 1, m->optional.value);
   return reps & (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2);
 }
 static uint32_t supported_representations(const void *node) {
   const void *stack[MAX_DEPTH];
-  return collect_reps(node, stack, 0);
+  return collect_reps(node, stack, 0, true);
 }
 static const idl_struct_t *base_struct(const idl_struct_t *s) {
   return s->inherit_spec ? idl_strip(s->inherit_spec->base, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD) : NULL;
@@ -109,8 +111,8 @@ static void emit_fields(struct context *ctx, ts_buffer_t *out, const idl_struct_
   if (depth >= MAX_DEPTH) { fail(ctx, s, "excessive inheritance depth"); return; }
   if (s->inherit_spec) emit_fields(ctx, out, base_struct(s), schema, depth + 1, first);
   for (const idl_member_t *m = s->members; m; m = idl_next(m)) {
-    if (m->external.value || m->min.annotation || m->max.annotation || m->value.annotation || m->try_construct.annotation) {
-      fail(ctx, m, "external members, custom bounds, defaults and try_construct policies are unsupported"); return;
+    if (m->min.annotation || m->max.annotation || m->value.annotation || m->try_construct.annotation) {
+      fail(ctx, m, "custom bounds, defaults and try_construct policies are unsupported"); return;
     }
     for (const idl_declarator_t *d = m->declarators; d; d = idl_next(d)) {
       if (!*first) ts_append(out, schema ? "," : "; ");
@@ -118,20 +120,21 @@ static void emit_fields(struct context *ctx, ts_buffer_t *out, const idl_struct_
       if (schema) ts_append(out, "{\"name\":");
       ts_quote(out, idl_identifier(d));
       if (m->optional.value) ts_append(out, schema ? ",\"optional\":true" : "?");
+      if (schema && m->external.value) ts_append(out, ",\"external\":true");
       if (schema && m->key.value) ts_append(out, ",\"key\":true");
       if (schema) ts_append(out, ",\"id\":%u,\"mustUnderstand\":%s,\"type\":", d->id.value, m->must_understand.value ? "true" : "false");
       else ts_append(out, ": ");
+      ctx->optional_edge[depth - 1] = m->optional.value;
       emit_type(ctx, out, m->type_spec, d, schema, depth);
+      ctx->optional_edge[depth - 1] = false;
       if (schema) ts_append(out, "}");
     }
   }
 }
 static void emit_struct(struct context *ctx, ts_buffer_t *out, const idl_struct_t *s, bool schema, size_t depth) {
   const uint32_t reps = supported_representations(s);
-  if (s->keylist) {
-    fail(ctx, s, "#pragma keylist is unsupported; use @key"); return;
-  }
-  if (!reps) { fail(ctx, s, "type has no supported common representation (appendable/mutable require XCDR2)"); return; }
+  // libidl validates pragma key paths and marks their members before generation.
+  if (!reps) { fail(ctx, s, "type has no supported common representation"); return; }
   if (!s->members && !s->inherit_spec) { fail(ctx, s, "empty structs are unsupported"); return; }
   if (schema) {
     const char *ext = s->extensibility.value == IDL_MUTABLE ? "mutable" : s->extensibility.value == IDL_APPENDABLE ? "appendable" : "final";
@@ -194,6 +197,10 @@ static void emit_fallback(struct context *ctx, ts_buffer_t *out, const idl_union
 
 static void emit_union(struct context *ctx, ts_buffer_t *out, const idl_union_t *u, bool schema, size_t depth) {
   const idl_switch_type_spec_t *disc = u->switch_type_spec;
+  // Cyclone 11.1 loses the numeric value of wchar case labels in its AST.
+  if (idl_type(idl_unalias(disc->type_spec)) == IDL_WCHAR) {
+    fail(ctx, disc, "wchar union discriminators are unsupported by the IDL frontend"); return;
+  }
   const uint32_t reps = supported_representations(u);
   if (!reps || disc->try_construct.annotation) {
     fail(ctx, u, "unsupported union representation or try_construct"); return;
@@ -211,13 +218,14 @@ static void emit_union(struct context *ctx, ts_buffer_t *out, const idl_union_t 
   }
   bool has_default = false;
   for (const idl_case_t *c = u->cases; c; c = idl_next(c)) {
-    if (c->external.value || c->try_construct.annotation || c->min.annotation || c->max.annotation) {
+    if (c->try_construct.annotation || c->min.annotation || c->max.annotation) {
       fail(ctx, c, "unsupported union case annotations"); return;
     }
     if (c != u->cases) ts_append(out, schema ? "," : " | ");
     if (schema) {
       ts_append(out, "{\"name\":");
       ts_quote(out, idl_identifier(c->declarator));
+      if (c->external.value) ts_append(out, ",\"external\":true");
       ts_append(out, ",\"id\":%u,\"labels\":[", c->declarator->id.value);
     } else ts_append(out, "{ discriminator: ");
     bool first = true, fallback = false;
@@ -322,9 +330,9 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
     for (size_t i = 0; i < depth; ++i) {
       if (ctx->stack[i] != node) continue;
       bool indirect = false;
-      for (size_t j = i + 1; j < depth; ++j)
-        if (ctx->stack[j] && idl_is_sequence(ctx->stack[j])) indirect = true;
-      if (!indirect) { fail(ctx, node, "recursive members require a sequence"); return; }
+      for (size_t j = i; j < depth; ++j)
+        if (ctx->optional_edge[j] || (ctx->stack[j] && idl_is_sequence(ctx->stack[j]))) indirect = true;
+      if (!indirect) { fail(ctx, node, "recursive members require a sequence or optional member"); return; }
       if (schema) {
         ts_append(out, "{\"kind\":\"ref\",\"typeName\":\"");
         qualified(out, node, "::");
@@ -364,11 +372,11 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
       (strcmp(kind, "int64") == 0 || strcmp(kind, "uint64") == 0) ? "bigint" : "number");
     return;
   }
-  if (idl_is_string(node)) {
+  if (idl_is_xstring(node)) {
     uint32_t bound = idl_bound(node);
-    if (bound > 1000000u) { fail(ctx, node, "string bound exceeds one million bytes"); return; }
+    if (bound > 1000000u) { fail(ctx, node, "string bound exceeds one million units"); return; }
     if (schema) {
-      ts_append(out, "{\"kind\":\"string\"");
+      ts_append(out, "{\"kind\":\"%s\"", idl_is_wstring(node) ? "wstring" : "string");
       if (bound) ts_append(out, ",\"bound\":%u", bound);
       ts_append(out, "}");
     } else ts_append(out, "string");

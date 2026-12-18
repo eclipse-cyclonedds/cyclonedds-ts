@@ -1,0 +1,10 @@
+struct LegacyReading {
+  unsigned long sensor;
+  wstring<12> site;
+  long count;
+};
+#pragma keylist LegacyReading sensor site
+
+struct LegacyLocation { long id; string label; };
+struct LegacyReport { LegacyLocation site; long count; };
+#pragma keylist LegacyReport site.id

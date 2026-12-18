@@ -311,7 +311,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       const auto &w = get(info[0], Kind::Writer);
       if (!info[1].IsBuffer()) throw std::invalid_argument("Expected CDR Buffer");
       auto bytes = info[1].As<Napi::Buffer<uint8_t>>();
-      if (bytes.Length() < 4 || ((bytes.Data()[1] < 2 ? 1u : 2u) != w.representation))
+      if (bytes.Length() < 4 || ((bytes.Data()[1] < 4 ? 1u : 2u) != w.representation))
         throw std::invalid_argument("CDR encoding does not match writer QoS");
       auto *sample = serialized(w, bytes);
       if (!sample) throw std::invalid_argument("Invalid or oversized CDR sample");
@@ -362,7 +362,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       buffer.Detach();
       // A user getter may close the participant during serialization.
       const auto &live = get(info[0], Kind::Writer);
-      if (!ddsts_commit_size(owner->data, size) || ((ptr[1] < 2 ? 1u : 2u) != live.representation))
+      if (!ddsts_commit_size(owner->data, size) || ((ptr[1] < 4 ? 1u : 2u) != live.representation))
         throw std::invalid_argument("Invalid CDR writer loan");
       auto *sample = owner->data;
       owner->data = nullptr;

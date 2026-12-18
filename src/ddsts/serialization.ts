@@ -8,10 +8,10 @@ export type Extensibility = 'final' | 'appendable' | 'mutable';
 export interface XTypesMetadata { readonly typeInformation: string; readonly typeMapping: string }
 export interface DeserializationOptions { octets?: 'array' | 'view' }
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
-export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly mustUnderstand?: boolean }
+export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly external?: boolean; readonly mustUnderstand?: boolean }
 export interface UnionCase {
   name: string; id: number; type: Schema;
-  labels: readonly (number | boolean | string)[]; default: boolean;
+  external?: boolean; labels: readonly (number | boolean | string)[]; default: boolean;
 }
 /** OMG XTypes schemas emitted from Cyclone's IDL AST. */
 export type Schema =
@@ -21,13 +21,17 @@ export type Schema =
   | { kind: 'enum'; typeName: string; bitBound: number; defaultValue: number; extensibility: Extensibility; literals: Record<string, number> }
   | { kind: 'union'; key?: boolean; typeName: string; extensibility: Extensibility; representations: readonly DataRepresentation[];
       discriminator: Schema; cases: readonly UnionCase[] }
+  | { kind: 'wchar' }
   | { kind: 'string'; bound?: number }
+  | { kind: 'wstring'; bound?: number }
   | { kind: 'sequence'; element: Schema; bound?: number }
   | { kind: 'array'; element: Schema; length: number; dimensions?: readonly number[] }
   | { kind: 'struct'; typeName?: string; extensibility?: Extensibility; representations?: readonly DataRepresentation[]; fields: readonly Field[] };
+const utf16le = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true });
+const utf16be = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true });
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_SIZE = 16 * 1024 * 1024;
-const widths: Record<string, number> = { boolean: 1, int8: 1, uint8: 1, int16: 2, uint16: 2,
+const widths: Record<string, number> = { boolean: 1, wchar: 2, int8: 1, uint8: 1, int16: 2, uint16: 2,
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 class Stream {
   offset = 4;
@@ -101,7 +105,7 @@ function defaults(s: Schema): unknown {
     return make(0);
   }
   if (s.kind === 'sequence') return [];
-  if (s.kind === 'string') return '';
+  if (s.kind === 'string' || s.kind === 'wstring') return '';
   if (s.kind === 'boolean') return false;
   if (s.kind === 'int64' || s.kind === 'uint64') return 0n;
   return 0;
@@ -118,40 +122,85 @@ function delimited(c: Stream, fn: (end: number) => unknown, allowTrailing = fals
     c.offset = end; return result;
   });
 }
-// XCDR1 optionals have a parameter header and their own alignment origin.
-// Accept both short and extended headers. Emit the latter for arbitrary IDs and sizes.
-function optional(f: Field, id: number, c: Stream, value: unknown, path: string): unknown {
-  if (c.version === 2) {
-    const present = visit({ kind: 'boolean' }, c, value !== undefined, path);
-    return present ? visit(f.type, c, value, path) : undefined;
-  }
+// XCDR1 parameters restart alignment at the first byte of the value. Cyclone
+// emits extended headers and pads mutable values to four bytes for older peers.
+function writeParameter(c: Stream, id: number, mustUnderstand: boolean, mutable: boolean, body: () => void) {
   c.reserve(0, 4);
-  const header = c.u16(0x7f01), length = c.u16(8);
-  let member = header & 0x3fff, size = length;
-  if (member === 0x3f01) {
-    if (length !== 8) fail(path, 'invalid extended optional header');
-    member = c.u32(id + (f.mustUnderstand ? 0x40000000 : 0)) & 0x0fffffff;
-    size = c.u32(0);
-  } else if (member >= 0x3f00) fail(path, 'reserved optional member ID');
-  if (member !== id) fail(path, 'unexpected optional member ID');
-  if (c.reading ? !size : value === undefined) return undefined;
+  c.u16(0x7f01); c.u16(8);
+  c.u32(id + (mustUnderstand ? 0x40000000 : 0));
+  const sizePosition = c.reserve(4, 4);
   const previous = c.origin, start = c.origin = c.offset;
   try {
-    const result = c.bounded(c.reading ? start + size : c.limit, () => visit(f.type, c, value, path));
-    if (c.reading) {
-      if (c.offset !== start + size) fail(path, 'invalid optional member length');
-    } else c.put32(start - 4, c.offset - start);
-    return result;
+    body();
+    if (mutable) c.reserve(0, 4);
+    c.put32(sizePosition, c.offset - start);
   } finally { c.origin = previous; }
 }
-
+function endParameters(c: Stream) {
+  c.reserve(0, 4); c.u16(0x7f02); c.u16(0);
+}
 function readMember(c: Stream) {
+  if (c.version === 1) {
+    c.reserve(0, 4);
+    const header = c.u16(), size = c.u16(), id = header & 0x3fff;
+    if (header & 0x8000) throw new TypeError('Unsupported implementation-specific parameter');
+    if (id === 0x3f02) {
+      if (size) throw new TypeError('Invalid XCDR1 list terminator');
+      return undefined;
+    }
+    if (id === 0x3f01) {
+      if (size !== 8) throw new TypeError('Invalid extended parameter header');
+      const long = c.u32(), n = c.u32();
+      if (long & 0x80000000) throw new TypeError('Unsupported implementation-specific parameter');
+      return { id: long & 0x0fffffff, mustUnderstand: !!(long & 0x40000000), memberEnd: c.offset + n };
+    }
+    if (id > 0x3f00) throw new TypeError('Reserved XCDR1 parameter ID');
+    return { id, mustUnderstand: !!(header & 0x4000), memberEnd: c.offset + size };
+  }
   const header = c.u32(), id = header & 0x0fffffff, lc = (header >>> 28) & 7;
   let size: number;
   if (lc < 4) size = 2 ** lc;
   else if (lc === 4) size = c.u32();
   else { const p = c.offset, n = c.u32(); c.offset = p; size = 4 + n * (lc === 5 ? 1 : lc === 6 ? 4 : 8); }
-  return { id, header, memberEnd: c.offset + size };
+  return { id, mustUnderstand: !!(header >>> 31), memberEnd: c.offset + size };
+}
+function readValue(c: Stream, type: Schema, end: number, path: string, mutable: boolean) {
+  const previous = c.origin;
+  if (c.version === 1) c.origin = c.offset;
+  try {
+    return c.bounded(end, () => {
+      const result = visit(type, c, undefined, path);
+      if (c.version === 1 && mutable && c.offset !== end) c.reserve(0, 4);
+      if (c.offset !== end) fail(path, 'invalid member length');
+      return result;
+    });
+  } finally { c.origin = previous; }
+}
+function optional(f: Field, id: number, c: Stream, value: unknown, path: string): unknown {
+  if (c.version === 2) {
+    const present = visit({ kind: 'boolean' }, c, value !== undefined, path);
+    return present ? visit(f.type, c, value, path) : undefined;
+  }
+  if (!c.reading) {
+    writeParameter(c, id, !!f.mustUnderstand, false, () => {
+      if (value !== undefined) visit(f.type, c, value, path);
+    });
+    return;
+  }
+  const header = readMember(c);
+  if (!header || header.id !== id) fail(path, 'unexpected optional member ID');
+  if (header.memberEnd === c.offset) return undefined;
+  return readValue(c, f.type, header.memberEnd, path, false);
+}
+function writeMutable(c: Stream, id: number, mustUnderstand: boolean, type: Schema, value: unknown, path: string) {
+  const body = () => visit(type, c, value, path);
+  if (c.version === 1) writeParameter(c, id, mustUnderstand, true, body);
+  else {
+    // LC=4 is valid for every supported field, including nested aggregates.
+    c.u32((mustUnderstand ? 0x80000000 : 0) + 0x40000000 + id);
+    delimited(c, body);
+  }
+  return value;
 }
 function activeCase(s: Extract<Schema, { kind: 'union' }>, discriminator: unknown) {
   const label = typeof discriminator === 'bigint' ? String(discriminator) : discriminator;
@@ -161,15 +210,10 @@ function union(s: Extract<Schema, { kind: 'union' }>, c: Stream, value: unknown,
   const input = value as { discriminator?: unknown; value?: unknown } | undefined;
   const member = (id: number, type: Schema, v: unknown, name: string) => {
     if (s.extensibility !== 'mutable') return visit(type, c, v, name);
-    if (!c.reading) {
-      c.u32((id === 0 ? 0xc0000000 : 0x40000000) + id);
-      return delimited(c, () => visit(type, c, v, name));
-    }
+    if (!c.reading) return writeMutable(c, id, id === 0, type, v, name);
     const header = readMember(c);
-    if (header.id !== id) fail(path, 'unexpected mutable union member');
-    const result = c.bounded(header.memberEnd, () => visit(type, c, undefined, name));
-    if (c.offset !== header.memberEnd) fail(path, 'invalid mutable union member length');
-    return result;
+    if (!header || header.id !== id) fail(path, 'unexpected mutable union member');
+    return readValue(c, type, header.memberEnd, name, true);
   };
   const body = () => {
     const discriminator = member(0, s.discriminator, input?.discriminator, path + '.discriminator');
@@ -180,7 +224,14 @@ function union(s: Extract<Schema, { kind: 'union' }>, c: Stream, value: unknown,
     }
     return { discriminator, value: member(branch.id, branch.type, input?.value, path + '.' + branch.name) };
   };
-  return s.extensibility === 'final' ? body() : delimited(c, body, s.extensibility === 'appendable');
+  if (s.extensibility === 'final') return body();
+  if (c.version === 2) return delimited(c, body, s.extensibility === 'appendable');
+  const result = body();
+  if (s.extensibility === 'mutable') {
+    if (!c.reading) endParameters(c);
+    else if (readMember(c)) fail(path, 'expected union list terminator');
+  } else if (c.reading) c.offset = c.limit;
+  return result;
 }
 
 function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unknown, path: string): unknown {
@@ -203,26 +254,23 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
       for (const [index, f] of s.fields.entries()) {
         const input = (value as Record<string, unknown>)[f.name];
         if (f.optional && input === undefined) continue;
-        // LC=4 is valid for every supported field, including nested aggregates.
-        c.u32((f.mustUnderstand || f.key ? 0x80000000 : 0) + 0x40000000 + (f.id ?? index));
-        const sizePosition = c.reserve(4, 4), start = c.offset;
-        visit(f.type, c, input, `${path}.${f.name}`);
-        c.put32(sizePosition, c.offset - start);
+        writeMutable(c, f.id ?? index, !!(f.mustUnderstand || f.key), f.type, input, path + '.' + f.name);
       }
+      if (c.version === 1) endParameters(c);
     } else {
       const fields = new Map(s.fields.map((f, index) => [f.id ?? index, f]));
       const seen = new Set<number>();
-      while (c.offset < end) {
-        const { header, id, memberEnd } = readMember(c);
+      while (c.version === 1 || c.offset < end) {
+        const member = readMember(c);
+        if (!member) break;
+        const { id, mustUnderstand, memberEnd } = member;
         if (seen.has(id)) fail(path, `duplicate mutable member ID ${id}`); seen.add(id);
         const field = fields.get(id);
-        c.bounded(memberEnd, () => {
-          if (field) {
-            set(out, field.name, visit(field.type, c, undefined, `${path}.${field.name}`));
-            if (c.offset !== memberEnd) fail(path, `invalid length for mutable member ${id}`);
-          } else if (header >>> 31) fail(path, `unknown must_understand member ${id}`);
-          c.offset = memberEnd;
-        });
+        if (field) set(out, field.name, readValue(c, field.type, memberEnd, path + '.' + field.name, true));
+        else {
+          if (mustUnderstand) fail(path, `unknown must_understand member ${id}`);
+          c.reserve(memberEnd - c.offset);
+        }
       }
       for (const f of s.fields) if (!Object.hasOwn(out, f.name)) {
         if (f.optional) continue;
@@ -230,6 +278,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
         set(out, f.name, defaults(f.type));
       }
     }
+    if (c.version === 1 && c.reading && ext === 'appendable') c.offset = end;
     return out;
   };
   return c.version === 2 && ext !== 'final' ? delimited(c, members, ext === 'appendable') : members(c.limit);
@@ -262,6 +311,31 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
     return literals.find(n => image(n) === raw) ?? fail(path, 'invalid enum value');
   }
   if (s.kind === 'struct') return structure(s, c, value, path);
+  if (s.kind === 'wchar') {
+    const unit = visit({ kind: 'uint16' }, c, value, path) as number;
+    if (unit >= 0xd800 && unit <= 0xdfff) fail(path, 'invalid wchar surrogate');
+    return unit;
+  }
+  if (s.kind === 'wstring') {
+    // WSTRING carries a byte count and UTF-16 code units without a terminator.
+    if (c.reading) {
+      const n = c.u32();
+      if (n % 2 || (s.bound !== undefined && n / 2 > s.bound)) fail(path, 'invalid wstring length');
+      const start = c.reserve(n);
+      const text = (c.little ? utf16le : utf16be).decode(c.data.subarray(start, start + n));
+      if (text.includes('\0')) fail(path, 'embedded NUL');
+      return text;
+    }
+    if (typeof value !== 'string' || value.includes('\0') || /[\uD800-\uDFFF]/u.test(value))
+      fail(path, 'expected valid Unicode wstring without NUL');
+    if (s.bound !== undefined && value.length > s.bound) fail(path, 'wstring bound exceeded');
+    const size = value.length * 2;
+    c.u32(size);
+    const start = c.reserve(size);
+    c.data.write(value, start, size, 'utf16le');
+    if (!c.little) c.data.subarray(start, start + size).swap16();
+    return value;
+  }
   if (s.kind === 'string') {
     if (c.reading) {
       const n = c.u32();
@@ -370,7 +444,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
   (view[`set${suffix}` as keyof DataView] as Function).call(view, p, value, c.little);
   return value;
 }
-function representations(schema: Schema, parents: Schema[] = []): DataRepresentation[] {
+function representations(schema: Schema, parents: Schema[] = [], bounded = true): DataRepresentation[] {
   const depth = parents.length;
   if (depth > 128) throw new TypeError('Schema nesting exceeds 128 levels');
   let allowed: DataRepresentation[] = ['xcdr1', 'xcdr2'];
@@ -378,11 +452,13 @@ function representations(schema: Schema, parents: Schema[] = []): DataRepresenta
     let indirect = false;
     for (let i = depth - 1; i >= 0; i--) {
       const parent = parents[i]!;
-      if (parent.kind === 'sequence') indirect = true;
+      const child = parents[i + 1] ?? schema;
+      if (parent.kind === 'sequence' || (parent.kind === 'struct' &&
+          parent.fields.some(f => f.optional && f.type === child))) indirect = true;
       if ((parent.kind === 'struct' || parent.kind === 'union') && parent.typeName === schema.typeName) {
-        if (!indirect) throw new TypeError('Recursive members require a sequence');
+        if (!indirect) throw new TypeError('Recursive members require a sequence or optional member');
         references.set(schema, parent);
-        return allowed;
+        return parent.extensibility === 'appendable' && !bounded ? ['xcdr2'] : allowed;
       }
     }
     throw new TypeError('Unknown recursive type ' + schema.typeName);
@@ -399,8 +475,12 @@ function representations(schema: Schema, parents: Schema[] = []): DataRepresenta
     masks.set(schema, mask);
   }
   parents.push(schema);
+  // Plain XCDR1 has no DHEADER. Only a top-level sample or optional
+  // parameter gives an appendable value its own reliable end position.
+  if ((schema.kind === 'union' || schema.kind === 'struct') && schema.extensibility === 'appendable' && !bounded)
+    allowed = ['xcdr2'];
   if (schema.kind === 'union') {
-    allowed = allowed.filter(r => schema.representations.includes(r) && (r === 'xcdr2' || schema.extensibility === 'final'));
+    allowed = allowed.filter(r => schema.representations.includes(r));
     const ids = new Set<number>(), labels = new Set<unknown>();
     let fallback = false;
     for (const branch of schema.cases) {
@@ -412,13 +492,12 @@ function representations(schema: Schema, parents: Schema[] = []): DataRepresenta
         if (labels.has(label)) throw new TypeError('Duplicate union label');
         labels.add(label);
       }
-      const child = representations(branch.type, parents);
+      const child = representations(branch.type, parents, false);
       allowed = allowed.filter(r => child.includes(r));
     }
   } else if (schema.kind === 'struct') {
     const ext = schema.extensibility ?? 'final';
     if (!['final', 'appendable', 'mutable'].includes(ext)) throw new TypeError('Invalid extensibility');
-    if (ext !== 'final') allowed = ['xcdr2'];
     if (schema.representations) allowed = allowed.filter(r => schema.representations!.includes(r));
     const ids = new Set<number>(), names = new Set<string>();
     for (const [index, field] of schema.fields.entries()) {
@@ -427,7 +506,7 @@ function representations(schema: Schema, parents: Schema[] = []): DataRepresenta
         throw new TypeError('Invalid or duplicate struct member ID/name');
       if (field.optional && field.key) throw new TypeError('Key fields cannot be optional');
       ids.add(id); names.add(field.name);
-      const child = representations(field.type, parents); allowed = allowed.filter(r => child.includes(r));
+      const child = representations(field.type, parents, !!field.optional); allowed = allowed.filter(r => child.includes(r));
     }
   } else if (schema.kind === 'array' || schema.kind === 'sequence') {
     if (schema.kind === 'array' && schema.dimensions) {
@@ -436,14 +515,19 @@ function representations(schema: Schema, parents: Schema[] = []): DataRepresenta
           dims.reduce((a, b) => a * b, 1) !== schema.length || schema.length > 1_000_000)
         throw new TypeError('Invalid array dimensions');
     }
-    allowed = representations(schema.element, parents);
+    allowed = representations(schema.element, parents, false);
   }
   parents.pop();
   if (!allowed.length) throw new TypeError('Type has no supported common data representation');
   return allowed;
 }
+function prefersXcdr2(s: Schema): boolean {
+  if (s.kind === 'struct') return (s.extensibility ?? 'final') !== 'final' || s.fields.some(f => prefersXcdr2(f.type));
+  if (s.kind === 'union') return s.extensibility !== 'final' || s.cases.some(f => prefersXcdr2(f.type));
+  return (s.kind === 'array' || s.kind === 'sequence') && prefersXcdr2(s.element);
+}
 function encoding(schema: Schema, representation: DataRepresentation): number {
-  if (representation === 'xcdr1') return 0;
+  if (representation === 'xcdr1') return (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'mutable' ? 2 : 0;
   return (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'appendable' ? 8 :
     (schema.kind === 'struct' || schema.kind === 'union') && schema.extensibility === 'mutable' ? 10 : 6;
 }
@@ -456,7 +540,7 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
     typeof hex === 'string' && hex.length > 0 && hex.length % 2 === 0 && !/[^0-9a-f]/i.test(hex)))
     throw new TypeError('Invalid XTypes metadata');
   const allowed = Object.freeze(representations(schema));
-  const defaultRepresentation = allowed[0]!;
+  const defaultRepresentation = allowed.includes('xcdr2') && prefersXcdr2(schema) ? 'xcdr2' : allowed[0]!;
   const extensibility = schema.kind === 'struct' || schema.kind === 'union' ? schema.extensibility ?? 'final' : 'final';
   const fingerprint = typeof identity === 'string' ? identity :
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
@@ -510,7 +594,7 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       if (data.byteLength < 4 || data.byteLength > MAX_SIZE || data[0] !== 0)
         throw new TypeError('Invalid CDR encapsulation');
       const identifier = data[1]!, format = identifier & ~1;
-      const representation = format === 0 ? 'xcdr1' : 'xcdr2';
+      const representation = format === 0 || format === 2 ? 'xcdr1' : 'xcdr2';
       if (!allowed.includes(representation) || format !== encoding(schema, representation)) throw new TypeError('Unexpected CDR encoding for type');
       if (data[2] !== 0 || (data[3]! & ~3) !== 0) throw new TypeError('Unsupported CDR encapsulation options');
       // Only borrow the input during this synchronous call. Decoded values own their data.

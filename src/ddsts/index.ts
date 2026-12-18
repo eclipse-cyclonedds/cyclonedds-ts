@@ -575,8 +575,9 @@ export class Topic<T, K extends Partial<T> = Partial<T>> extends ObservableEntit
   inconsistentTopicStatus(): CountStatus { return this.detail('inconsistentTopic'); }
   createWriter(qos: Qos = {}, publisher?: Publisher): DataWriter<T, K> {
     this.ensureOpen(); checkQos(qos, true);
-    const handle = this.native.createWriter(this.handle, qos, Entity.groupHandle(publisher, qos));
-    return Entity.track(new DataWriter(this.native, handle, this, this.type, qos.dataRepresentation ?? this.type.defaultRepresentation), publisher);
+    const representation = qos.dataRepresentation ?? this.type.defaultRepresentation;
+    const handle = this.native.createWriter(this.handle, { ...qos, dataRepresentation: representation }, Entity.groupHandle(publisher, qos));
+    return Entity.track(new DataWriter(this.native, handle, this, this.type, representation), publisher);
   }
   createReader(qos: Qos = {}, subscriber?: Subscriber): DataReader<T, K> {
     this.ensureOpen();

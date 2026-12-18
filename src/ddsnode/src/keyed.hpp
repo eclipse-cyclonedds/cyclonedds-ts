@@ -3,6 +3,7 @@
 #pragma once
 #include "sertype.h"
 #include <napi.h>
+#include <algorithm>
 #include <memory>
 #include <map>
 #include <vector>
@@ -26,6 +27,7 @@ inline dds_dynamic_type_kind_t typeKind(Napi::Object schema, const std::string &
     {"int16", DDS_DYNAMIC_INT16}, {"uint16", DDS_DYNAMIC_UINT16}, {"int32", DDS_DYNAMIC_INT32},
     {"uint32", DDS_DYNAMIC_UINT32}, {"int64", DDS_DYNAMIC_INT64}, {"uint64", DDS_DYNAMIC_UINT64},
     {"float32", DDS_DYNAMIC_FLOAT32}, {"float64", DDS_DYNAMIC_FLOAT64}, {"string", DDS_DYNAMIC_STRING8},
+    {"wchar", DDS_DYNAMIC_CHAR16}, {"wstring", DDS_DYNAMIC_STRING16},
     {"bitmask", DDS_DYNAMIC_BITMASK}, {"enum", DDS_DYNAMIC_ENUMERATION}, {"union", DDS_DYNAMIC_UNION},
     {"array", DDS_DYNAMIC_ARRAY}, {"sequence", DDS_DYNAMIC_SEQUENCE}, {"struct", DDS_DYNAMIC_STRUCTURE}
   };
@@ -41,7 +43,7 @@ struct Ancestor {
   const Ancestor *parent;
 };
 inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, std::string name,
-                                unsigned depth, const Ancestor *parents = nullptr) {
+                                unsigned depth, const Ancestor *parents = nullptr, bool layoutOnly = false) {
   if (depth > 128) throw std::invalid_argument("Excessive DDS type nesting");
   const auto kind = schema.Get("kind").As<Napi::String>().Utf8Value();
   dds_dynamic_type_descriptor_t desc{};
@@ -132,21 +134,77 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
       member.type.type.type = build(participant, field.Get("type").As<Napi::Object>(), name + "_" + memberName, depth + 1, &current);
       // add_member takes ownership of the child.
       check(dds_dynamic_type_add_member(&type.value, member));
+      if (field.Get("external").ToBoolean().Value()) check(dds_dynamic_member_set_external(&type.value, member.id, true));
       if (field.Get("optional").ToBoolean().Value()) check(dds_dynamic_member_set_optional(&type.value, member.id, true));
-      if (field.Get("key").ToBoolean().Value()) check(dds_dynamic_member_set_key(&type.value, member.id, true));
+      if (!layoutOnly && field.Get("key").ToBoolean().Value()) check(dds_dynamic_member_set_key(&type.value, member.id, true));
       if (field.Get("mustUnderstand").ToBoolean().Value()) check(dds_dynamic_member_set_must_understand(&type.value, member.id, true));
     }
   }
   return dds_dynamic_type_ref(&type.value);
 }
+// Cyclone 11.1's dynamic type builder excludes WCHAR and WSTR keys even
+// though its CDR engine and idlc support them. Ask it for the actual host
+// layout without keys, then add idlc-style KOF entries to a private copy.
+// Only accept flat final layouts whose complete instruction stream we verify.
+inline bool hasWideKey(Napi::Object schema) {
+  if (schema.Get("kind").As<Napi::String>().Utf8Value() != "struct") return false;
+  auto fields = schema.Get("fields").As<Napi::Array>();
+  for (uint32_t i = 0; i < fields.Length(); ++i) {
+    auto field = fields.Get(i).As<Napi::Object>();
+    if (!field.Get("key").ToBoolean().Value()) continue;
+    auto kind = field.Get("type").As<Napi::Object>().Get("kind").As<Napi::String>().Utf8Value();
+    if (kind == "wstring" || kind == "wchar") return true;
+  }
+  return false;
+}
+inline dds_entity_t wideKeyTopic(dds_entity_t participant, const std::string &name,
+    Napi::Object schema, const dds_topic_descriptor_t &layout, const ddsts_metadata &meta, const dds_qos_t *qos) {
+  auto fields = schema.Get("fields").As<Napi::Array>();
+  const auto unsupported = [] { throw std::invalid_argument("Wide keys require a generated flat final struct with scalar or string fields"); };
+  if (!meta.info.sz || layout.m_nkeys || !layout.m_nops) unsupported();
+  std::vector<uint32_t> ops(layout.m_ops, layout.m_ops + layout.m_nops);
+  std::vector<std::string> names;
+  std::vector<uint32_t> ids;
+  std::vector<dds_key_descriptor_t> keys;
+  names.reserve(fields.Length());
+  uint32_t pos = 0;
+  for (uint32_t i = 0; i < fields.Length(); ++i) {
+    if (pos >= layout.m_nops || DDS_OP(ops[pos]) != DDS_OP_ADR || (ops[pos] & DDS_OP_FLAG_OPT)) unsupported();
+    auto field = fields.Get(i).As<Napi::Object>();
+    if (field.Get("key").ToBoolean().Value()) {
+      ops[pos] |= DDS_OP_FLAG_KEY;
+      names.push_back(field.Get("name").As<Napi::String>().Utf8Value());
+      ids.push_back(field.Get("id").As<Napi::Number>().Uint32Value());
+      keys.push_back({names.back().c_str(), static_cast<uint32_t>(ops.size()), static_cast<uint32_t>(keys.size())});
+      ops.push_back(DDS_OP_KOF | 1u);
+      ops.push_back(pos);
+    }
+    switch (DDS_OP_TYPE(ops[pos])) {
+      case DDS_OP_VAL_1BY: case DDS_OP_VAL_2BY: case DDS_OP_VAL_4BY: case DDS_OP_VAL_8BY:
+      case DDS_OP_VAL_BLN: case DDS_OP_VAL_WCHAR: case DDS_OP_VAL_STR: case DDS_OP_VAL_WSTR: pos += 2; break;
+      case DDS_OP_VAL_BST: case DDS_OP_VAL_BWSTR: pos += 3; break;
+      default: unsupported();
+    }
+  }
+  if (pos + 1 != layout.m_nops || ops[pos] != DDS_OP_RTS || keys.empty()) unsupported();
+  std::sort(keys.begin(), keys.end(), [&](const auto &a, const auto &b) { return ids[a.m_idx] < ids[b.m_idx]; });
+  const dds_topic_descriptor_t descriptor = {
+    layout.m_size, layout.m_align, layout.m_flagset, static_cast<uint32_t>(keys.size()),
+    layout.m_typename, keys.data(), static_cast<uint32_t>(ops.size()), ops.data(), layout.m_meta,
+    meta.info, meta.map, layout.restrict_data_representation
+  };
+  return dds_create_topic(participant, &descriptor, name.c_str(), qos, nullptr);
+}
 inline dds_entity_t topic(dds_entity_t participant, const std::string &name, const std::string &typeName, Napi::Object schema, const ddsts_metadata &meta, const dds_qos_t *qos) {
-  DynamicType type(build(participant, schema, typeName, 0));
+  const bool wide = hasWideKey(schema);
+  DynamicType type(build(participant, schema, typeName, 0, nullptr, wide));
   dds_typeinfo_t *info = nullptr;
   check(dds_dynamic_type_register(&type.value, &info));
   std::unique_ptr<dds_typeinfo_t, decltype(&dds_free_typeinfo)> infoOwner(info, dds_free_typeinfo);
   dds_topic_descriptor_t *descriptor = nullptr;
   check(dds_create_topic_descriptor(DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, info, 0, &descriptor));
   std::unique_ptr<dds_topic_descriptor_t, decltype(&dds_delete_topic_descriptor)> owner(descriptor, dds_delete_topic_descriptor);
+  if (wide) return wideKeyTopic(participant, name, schema, *descriptor, meta, qos);
   if (!descriptor->m_nkeys) throw std::invalid_argument("Expected a keyed DDS descriptor");
   // Retain the native key operations, but advertise the IDL compiler's exact
   // type identity (including aliases and annotations) when available.

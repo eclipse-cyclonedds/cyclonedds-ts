@@ -38,8 +38,8 @@ test('Cyclone preprocessing resolves includes, macro expressions and scoped cons
   assert.throws(() => Demo_MsgType.serialize({ ...value, values: [1, 2, 3, 4] }), /length/);
 }));
 test('frontend and backend reject unsupported or invalid IDL with source diagnostics', async () => fixture(async dir => {
-  const cases = ['@appendable @data_representation(XCDR1) struct X { long n; };',
-    'struct X { @key @optional long n; };', 'struct X { @external string n; };',
+  const cases = ['@appendable struct A { long n; }; @data_representation(XCDR1) struct X { A nested; long tail; };',
+    'struct X { @key @optional long n; };', 'struct X { long n; };\n#pragma keylist X missing\n',
     'union U switch(long) { case 0: long n; case 0: long m; };', 'struct X { Missing x; };',
     'struct X { X recursive; };', 'struct X { long n; long n; };', 'struct X { sequence<long,0> x; };',
     'struct X { long a; }; struct XType { long b; };',
@@ -103,7 +103,7 @@ test('Cyclone AST preserves extensibility, member IDs, autoid(hash), and must_un
   assert.match(generated.js, /"id":91/);
   assert.match(generated.js, /"mustUnderstand":true/);
   const { AppType, HashedType, ExplicitType, FinalType, OnlyV2Type } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
-  assert.deepEqual(AppType.representations, ['xcdr2']);
+  assert.deepEqual(AppType.representations, ['xcdr1', 'xcdr2']);
   assert.deepEqual(FinalType.representations, ['xcdr2']);
   assert.equal(HashedType.defaultRepresentation, 'xcdr2');
   assert.deepEqual(OnlyV2Type.representations, ['xcdr2']);
@@ -348,4 +348,45 @@ test('mutually recursive structs and a recursive union resolve to the right ance
     for (const representation of support.representations)
       assert.deepEqual(support.deserialize(support.serialize(sample, { representation })), sample);
   }
+}));
+
+test('wide typedefs, external fields, union branches and recursive optional links', async () => fixture(async dir => {
+  const generated = await generate(dir, `
+    typedef wstring<4> Title;
+    struct Link;
+    struct Link { Title title; @external @optional Link next; };
+    union Choice switch(long) { case 1: @external Link value; default: wchar code; };
+    @appendable @data_representation(XCDR1) struct OnlyOne { @external long count; };
+  `);
+  assert.match(generated.ts, /type Title = string/);
+  assert.match(generated.js, /"name":"value","external":true/);
+  const { ChoiceType, LinkType, OnlyOneType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.deepEqual(OnlyOneType.representations, ['xcdr1']);
+  assert.throws(() => OnlyOneType.serialize({}), /finite/);
+  const link = { title: '🌍', next: { title: '東京' } };
+  for (const representation of ChoiceType.representations) {
+    for (const value of [{ discriminator: 1, value: link }, { discriminator: 2, value: 937 }])
+      assert.deepEqual(ChoiceType.deserialize(ChoiceType.serialize(value, { representation })), value);
+  }
+  link.next.next = link;
+  assert.throws(() => LinkType.serialize(link), /recursive sample/);
+}));
+
+test('pragma keylist accepts dotted paths and empty lists and honors the frontend keylist switch', async () => fixture(async dir => {
+  const generated = await generate(dir, `
+    struct Location { long id; string label; };
+    struct Report { Location site; long count; };
+    #pragma keylist Report site.id
+    struct EmptyKey { long item; };
+    #pragma keylist EmptyKey
+  `);
+  assert.match(generated.ts, /Pick<Report, "site">/);
+  const { ReportType, EmptyKeyType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  assert.equal(EmptyKeyType.keyed, false);
+  const [site, count] = ReportType.getKeyedSchema().fields;
+  assert.ok(site.key && site.type.fields[0].key);
+  assert.ok(!site.type.fields[1].key && !count.key);
+  const mixed = await generate(dir, '@final struct Mixed { long first; long second; };\n#pragma keylist Mixed second\n',
+    runtime, ['-f', 'keylist']);
+  assert.match(mixed.ts, /Pick<Mixed, "second">/);
 }));

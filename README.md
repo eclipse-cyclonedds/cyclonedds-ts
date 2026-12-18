@@ -425,14 +425,17 @@ try {
 - Writers dispose on unregister by default. Set `autodisposeUnregisteredInstances: false` to allow a live instance to transition to `no-writers` when its last writer unregisters.
 - `takeWithInfo()` returns `{ data, info }` entries. The info contains `instanceHandle`, `validData` and `instanceState` (`alive`, `disposed` or `no-writers`). State-only notifications have undefined data. DDS may report the current state on an unread payload. All take methods consume samples, so use `takeWithInfo()` consistently when tracking lifecycle events.
 
-## XCDR2 and extensible types
+## XCDR1, XCDR2 and extensible types
 
 The generator preserves the IDL extensibility, member IDs (including `@id` and `@autoid(HASH)`), `@must_understand`, and allowed data representations resolved by Cyclone's frontend.
 
 | Type graph | Supported representations | Default writer representation |
 |---|---|---|
 | Final types only | XCDR1 and XCDR2, subject to IDL restrictions | XCDR1 when allowed |
-| Contains appendable or mutable types | XCDR2 | XCDR2 |
+| Appendable or mutable types with supported boundaries | XCDR1 and XCDR2, subject to IDL restrictions | XCDR2 when allowed |
+| Nested appendable values without an independent boundary | XCDR2 | XCDR2 |
+
+Regenerate existing mappings to enable XCDR1 for extensible types. XCDR1 uses plain CDR for appendable samples and parameter lists for mutable samples. The decoder accepts short and extended parameter headers. An appendable value needs its own sample or optional parameter boundary in XCDR1.
 
 ```idl
 @appendable
@@ -498,18 +501,20 @@ console.log(decoded.selection, decoded.measurement); // measurement is undefined
 - Enums honor explicit values, `@bit_bound` and `@default_literal`. Unknown numeric values fail serialization and deserialization.
 - Unions use `{ discriminator, value }`. Multiple labels can select the same branch. If no label matches and there is no default branch, supply only `{ discriminator }`. The codec checks the branch at runtime, including for integer discriminators whose default range TypeScript cannot express precisely.
 - A union can be a topic or a nested value. Use `switch (@key long)` to key a union by its discriminator. The native dynamic type API used by keyed topics requires union case labels to fit a 32-bit image. Unkeyed unions also support 64-bit labels with `bigint` discriminators. IDL `char` maps to a numeric byte.
-- Omit an `@optional` property when its value is absent. The codec preserves zero, false and empty strings as present values. In XCDR1 final structs, optionals use parameter headers. In XCDR2, final and appendable structs use presence flags and mutable structs omit absent members. Optional keys are invalid.
+- Omit an `@optional` property when its value is absent. The codec preserves zero, false and empty strings as present values. Final and appendable structs use XCDR1 parameter headers or XCDR2 presence flags. Mutable structs omit absent members in both encodings. Optional keys are invalid.
 - Regenerate mappings after upgrading the generator and runtime together. The generated JavaScript exports runtime values and type supports. Type aliases exist only in the TypeScript output.
 
 ## Initial scope
 
 Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, enums, typedefs, unions, optional members, booleans, `char`, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, bitmasks, inherited structs, recursive sequences and multidimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
 
-The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
+The codec supports XCDR1 and XCDR2 for final, appendable and mutable types subject to the boundaries above. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
 
-[Advanced IDL mappings](docs/manual/idlts.rst) support sequence-based recursion up to 64 recursive references per path. Derived structs expose base members directly and retain inherited keys. Bitmasks expose named flags. For bitsets, run `npx idlts --lower-bitsets Packed.idl -o generated` and share the emitted `Packed.wire.idl` with other peers. This mode uses packed unsigned integers because the Cyclone 11.1 frontend cannot parse native bitsets.
+[Advanced IDL mappings](docs/manual/idlts.rst) support recursion through sequences and optional members up to 64 recursive references per path. Derived structs expose base members directly and retain inherited keys. Bitmasks expose named flags. For bitsets, run `npx idlts --lower-bitsets Packed.idl -o generated` and share the emitted `Packed.wire.idl` with other peers. This mode uses packed unsigned integers because the Cyclone 11.1 frontend cannot parse native bitsets.
 
-Remaining gaps include `#pragma keylist`, XCDR1 appendable/mutable encoding, external members, and wide characters and strings. Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
+`wstring<N>` maps to a JavaScript string bounded in UTF-16 code units. `wchar` maps to one numeric non-surrogate code unit. `@external` members use their ordinary values. Legacy `#pragma keylist` supports dotted paths. Wide keys require generated flat final structs with scalar or string fields and XTypes metadata. The generator rejects `wchar` union discriminators because the Cyclone 11.1 frontend loses case label values.
+
+Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
 
 ## Verification
 

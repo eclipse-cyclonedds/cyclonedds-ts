@@ -383,12 +383,14 @@ export interface Field {
     readonly id?: number;
     readonly key?: boolean;
     readonly optional?: boolean;
+    readonly external?: boolean;
     readonly mustUnderstand?: boolean;
 }
 export interface UnionCase {
     name: string;
     id: number;
     type: Schema;
+    external?: boolean;
     labels: readonly (number | boolean | string)[];
     default: boolean;
 }
@@ -421,7 +423,12 @@ export type Schema = {
     discriminator: Schema;
     cases: readonly UnionCase[];
 } | {
+    kind: 'wchar';
+} | {
     kind: 'string';
+    bound?: number;
+} | {
+    kind: 'wstring';
     bound?: number;
 } | {
     kind: 'sequence';

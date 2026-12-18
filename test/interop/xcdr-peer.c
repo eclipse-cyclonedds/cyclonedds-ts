@@ -1,6 +1,8 @@
 /* Independent XCDR oracle using Cyclone's own C mapping and codec. */
 #include <dds/dds.h>
 #include "Xcdr.h"
+#include "Legacy.h"
+#include <wchar.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -23,6 +25,32 @@ static bool mut_ok(const Xcdr_Mut *m) {
     m->small == -123 && m->required && m->future == 0 && app_ok(&m->app);
 }
 static bool check_and_update(const char *mode, void *sample) {
+  if (strncmp(mode, "legacy", 6) == 0) {
+    LegacyReading *p = sample;
+    if (p->sensor != 3 || wcscmp(p->site, L"\u6771\u4eac") || p->count != 42) return false;
+    p->count++;
+    return true;
+  }
+  if (strncmp(mode, "text", 4) == 0) {
+    Complete_Text *p = sample;
+    if (p->letter != 0x03a9 || wcscmp(p->title, L"A\U0001f30d") || !p->body ||
+        wcscmp(p->body, L"\u6771\u4eac") || !p->count || *p->count != 42) return false;
+    (*p->count)++;
+    return true;
+  }
+  if (strcmp(mode, "record1") == 0) {
+    Complete_Record *p = sample;
+    if (p->tag != 7 || p->serial != -123 || !p->note || wcscmp(*p->note, L"\u03a9")) return false;
+    p->serial++;
+    return true;
+  }
+  if (strcmp(mode, "parameters1") == 0) {
+    Complete_Parameters *p = sample;
+    if (p->tag != 7 || p->serial != -123 || !p->note || wcscmp(*p->note, L"\u03a9") || p->future) return false;
+    p->serial++;
+    p->future = 9;
+    return true;
+  }
   if (strncmp(mode, "derived", 7) == 0) {
     Advanced_Derived *p = sample;
     if (p->parent.id != 33 || p->flags != 513 || p->wide != (UINT64_C(1) << 63) ||
@@ -38,7 +66,7 @@ static bool check_and_update(const char *mode, void *sample) {
     p->children._buffer[0].id = 3;
     return true;
   }
-  if (strcmp(mode, "update") == 0) {
+  if (strncmp(mode, "update", 6) == 0) {
     Mapping_Update *p = sample;
     if (p->change._d != -1 || p->change._u.state != Mapping_Active || !p->enabled || *p->enabled || p->previous)
       return false;
@@ -84,9 +112,15 @@ static bool check_and_update(const char *mode, void *sample) {
 int main(int argc, char **argv) {
   if (argc != 3) return 1;
   const char *mode = argv[1], *suffix = argv[2];
-  const bool keyed = strcmp(mode, "keyed") == 0;
+  const bool legacy = strncmp(mode, "legacy", 6) == 0;
+  const bool keyed = legacy || strcmp(mode, "keyed") == 0;
   dds_instance_handle_t received = DDS_HANDLE_NIL;
-  const dds_topic_descriptor_t *desc = strcmp(mode, "update") == 0 ? &Mapping_Update_desc :
+  const dds_topic_descriptor_t *desc =
+    strncmp(mode, "legacy", 6) == 0 ? &LegacyReading_desc :
+    strncmp(mode, "text", 4) == 0 ? &Complete_Text_desc :
+    strcmp(mode, "record1") == 0 ? &Complete_Record_desc :
+    strcmp(mode, "parameters1") == 0 ? &Complete_Parameters_desc :
+    strncmp(mode, "update", 6) == 0 ? &Mapping_Update_desc :
     strncmp(mode, "derived", 7) == 0 ? &Advanced_Derived_desc :
     strncmp(mode, "tree", 4) == 0 ? &Advanced_Tree_desc :
     strncmp(mode, "mapping", 7) == 0 ? &Mapping_Packet_desc :
@@ -113,7 +147,8 @@ int main(int argc, char **argv) {
     if (n == 1) {
       if (keyed && received && info.instance_handle == received && info.instance_state == DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE) {
         Devices_Reading key = { .sensor = 3, .site = "Hamburg" };
-        if (dds_dispose(writer, &key) == DDS_RETCODE_OK && dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK)
+        LegacyReading old_key = { .sensor = 3, .site = L"\u6771\u4eac" };
+        if (dds_dispose(writer, legacy ? (void *)&old_key : (void *)&key) == DDS_RETCODE_OK && dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK)
           result = 0;
       } else if (info.valid_data && !received) {
         if (!check_and_update(mode, sample)) {
