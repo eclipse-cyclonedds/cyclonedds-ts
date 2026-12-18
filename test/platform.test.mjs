@@ -1,3 +1,4 @@
+import { checkInterpreter, checkPE, layout } from '../scripts/platform-files.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -16,8 +17,11 @@ test('main package pins every supported native package to the shared version', (
 test('platform selection distinguishes CPU architectures and Linux libc', () => {
   assert.equal(platformKey('linux', 'arm64', 'gnu'), 'linux-arm64-gnu');
   assert.equal(platformKey('darwin', 'x64'), 'darwin-x64');
-  assert.throws(() => platformPackageName(platformKey('linux', 'x64', 'musl')), /No prebuilt/);
-  assert.throws(() => platformPackageName('win32-x64'), /Build from source/);
+  for (const cpu of ['arm64', 'x64']) {
+    assert.equal(platformPackageName(platformKey('linux', cpu, 'musl')), '@cyclonedds/ts-linux-' + cpu + '-musl');
+    assert.equal(platformPackageName(platformKey('win32', cpu)), '@cyclonedds/ts-win32-' + cpu);
+  }
+  assert.throws(() => platformPackageName('win32-ia32'), /Build from source/);
 });
 test('native package and core versions must match the main package', () => {
   const key = 'darwin-arm64';
@@ -58,4 +62,34 @@ test('missing and incomplete platform packages produce actionable errors', async
     assert.equal(loader.resolveNative(), localNative);
     assert.deepEqual(loader.resolveCompiler(), tools);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Windows package requires a matching 64-bit PE and colocated DLLs', () => {
+  const paths = layout('win32');
+  assert.equal(paths.idlc, 'bin/idlc.exe');
+  assert.equal(paths.native, 'bin/ddsts.node');
+  assert.equal(paths.backend, 'bin/cycloneddsidlts.dll');
+  const bytes = Buffer.alloc(256);
+  bytes.write('MZ');
+  bytes.writeUInt32LE(128, 60);
+  bytes.write('PE', 128);
+  bytes.writeUInt16LE(0x20b, 152);
+  for (const [cpu, code] of [['arm64', 0xaa64], ['x64', 0x8664]]) {
+    bytes.writeUInt16LE(code, 132);
+    checkPE(bytes, cpu, paths.native);
+    assert.throws(() => checkPE(bytes, cpu === 'x64' ? 'arm64' : 'x64', paths.native), /architecture/);
+  }
+  bytes.writeUInt32LE(0xffffffff, 60);
+  assert.throws(() => checkPE(bytes, 'x64', paths.native), /architecture/);
+});
+
+test('release packaging distinguishes musl and glibc loaders on each CPU', () => {
+  for (const [cpu, arch] of [['arm64', 'aarch64'], ['x64', 'x86_64']]) {
+    const musl = '/lib/ld-musl-' + arch + '.so.1';
+    const gnu = cpu === 'arm64' ? '/lib/ld-linux-aarch64.so.1' : '/lib64/ld-linux-x86-64.so.2';
+    checkInterpreter(musl, { cpu, libc: 'musl' });
+    checkInterpreter(gnu, { cpu, libc: 'glibc' });
+    assert.throws(() => checkInterpreter(musl, { cpu, libc: 'glibc' }), /interpreter/);
+    assert.throws(() => checkInterpreter(gnu, { cpu, libc: 'musl' }), /interpreter/);
+  }
 });

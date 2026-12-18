@@ -26,6 +26,11 @@ else()
 endif()
 file(GENERATE OUTPUT "${idlts_config}" CONTENT
   "{\"idlc\":\"$<TARGET_FILE:CycloneDDS::idlc>\",\"backend\":\"$<TARGET_FILE:idlts>\"}\n")
+if(WIN32 AND CMAKE_CONFIGURATION_TYPES)
+  add_custom_command(TARGET idlts POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${idlts_config}" "${CMAKE_BINARY_DIR}/idlts-config.json"
+    VERBATIM)
+endif()
 install(TARGETS idlts EXPORT CycloneDDS-TS LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
   RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 include(CMakePackageConfigHelpers)

@@ -57,12 +57,16 @@ npx idlts MyTypes.idl -o generated
 | macOS x64 | `@cyclonedds/ts-darwin-x64` |
 | Linux ARM64, glibc | `@cyclonedds/ts-linux-arm64-gnu` |
 | Linux x64, glibc | `@cyclonedds/ts-linux-x64-gnu` |
+| Linux ARM64, musl | `@cyclonedds/ts-linux-arm64-musl` |
+| Linux x64, musl | `@cyclonedds/ts-linux-x64-musl` |
+| Windows ARM64 | `@cyclonedds/ts-win32-arm64` |
+| Windows x64 | `@cyclonedds/ts-win32-x64` |
 
 Each companion includes the Node-API addon, Cyclone DDS core and IDL libraries, the `idlc` executable, and the C TypeScript generator plugin. Shared-library paths are relocated within the package. End users do not need CMake, a C/C++ compiler, or a separate Cyclone DDS installation. No install scripts download binaries or compile source. Build tools remain development dependencies of this repository.
 
-All companion dependencies are pinned to the exact shared wrapper/core version, which is also checked by the loader. Keep npm optional dependencies enabled. Missing, incomplete, mismatched, and unsupported platform packages produce explicit errors. Windows and musl Linux prebuilds are not provided yet; source builds and explicit native path overrides remain available.
+All companion dependencies are pinned to the exact shared wrapper/core version, which is also checked by the loader. Keep npm optional dependencies enabled. Missing, incomplete, mismatched, and unsupported platform packages produce explicit errors. Use npm 10 or later for Linux libc selection. Package selection follows the architecture of the running Node.js executable.
 
-Linux package metadata records the build host's glibc version as a conservative minimum, checked at runtime. Node-API version 8 is used. See the [Electron example](examples/electron/README.md) for a desktop integration and packaging walkthrough.
+The glibc package metadata records the build host's glibc version as a conservative minimum, checked at runtime. Node-API version 8 is used. See the [Electron example](examples/electron/README.md) for a desktop integration and packaging walkthrough.
 
 The compiler runs on the development machine; the native runtime must match the deployment machine. Generated `.ts` and `.mjs` files are portable. For cross-platform deployment, install dependencies on the target platform rather than copying `node_modules` from the development machine. For a production install without compiler tools, a separate runtime-only distribution may be added later; the initial companion contains both.
 
@@ -116,7 +120,7 @@ cmake --build build --parallel
 npm run generate:example
 ```
 
-`NODE_INCLUDE_DIR` must contain `node_api.h`. Use your Node installation's development headers (for example `/usr/include/node` on many Linux systems); Node-API version 8 is used. On Windows also supply `-DNODE_LIBRARY=C:/path/to/node.lib`. macOS and Linux are the CI targets; Windows support has not been verified.
+`NODE_INCLUDE_DIR` must contain `node_api.h`. Use your Node installation's development headers (for example `/usr/include/node` on many Linux systems); Node-API version 8 is used. On Windows also supply `-DNODE_LIBRARY=C:/path/to/node.lib`. The release helper `npm run build:native -- path/to/cyclonedds` selects Visual Studio 2022 for the current Node architecture and uses npm’s bundled node-gyp to obtain matching headers and node.lib. Set both `NODE_INCLUDE_DIR` and `NODE_LIBRARY` for an offline Windows build. Use `--config Release` for manual Visual Studio builds.
 
 Use a fresh build directory when switching core branches or versions so cached tools and libraries cannot come from a previous installation.
 
@@ -499,9 +503,11 @@ explains the timing boundaries and sample counts.
 For a clean release build, use `npm ci --include=dev --omit=optional`, then
 `npm run build:native -- /path/to/cyclonedds` and `npm test`. This builds
 the core without DDS Security or TLS, the binding and both C test peers.
-The [release workflow](.github/workflows/release.yml) tests all four targets
-and assembles five archives with SHA-256 checksums. For local verification,
-place one main archive and all four companions in a directory and run
+The [release workflow](.github/workflows/release.yml) builds eight native targets with Node.js 22.
+The compatibility matrix installs those archives on Node.js 20, 22 and 24.
+Run `npm run test:package -- --reuse build/packages` to repeat the install
+on another Node version without repacking. The workflow assembles nine archives with SHA-256 checksums. For local verification,
+place one main archive and all eight companions in a directory and run
 `npm run release:check -- /path/to/archives`. See [distribution](docs/manual/distribution.rst).
 
 After building the core and wrapper in Release mode, generate a native companion for the current machine:
@@ -513,11 +519,11 @@ npm run package:platform -- \
 npm run test:package
 ```
 
-Linux packaging requires `patchelf`; macOS uses `otool`, `install_name_tool`, and ad-hoc `codesign`. The assembler verifies versions and binary architectures, copies the runtime/compiler dependencies and core notices, and replaces build-machine library paths with package-relative paths. It rejects unbundled dependencies other than supported system libraries. The input core source tree must match the build version so its license and notices can be included.
+Linux packaging requires `patchelf`. Windows packaging validates PE architecture and places the DLLs beside the addon and compiler. macOS uses `otool`, `install_name_tool`, and ad-hoc `codesign`. The assembler verifies versions and binary architectures, copies the runtime/compiler dependencies and core notices, and replaces build-machine library paths with package-relative paths. It rejects unbundled dependencies other than supported system libraries. The input core source tree must match the build version so its license and notices can be included.
 
 The companion is staged under `build/npm/<platform>`. `test:package` produces main and companion `.tgz` archives under `build/packages`, serves a temporary local registry, and installs only the main archive in a fresh project. It checks that npm downloads only the matching companion, then exercises the bundled compiler, generated mapping, and native DDS delivery without source-tree paths or system Cyclone configuration.
 
-Before publishing, run the package smoke tests on all four supported platform and architecture combinations. Publish all companion archives for a release before publishing the main package so every supported installation platform has its exact-version dependency available. Scoped packages must be published with public access, for example `npm publish <archive.tgz> --access public`.
+Before publishing, run the package smoke tests on all eight supported platform and architecture combinations. Publish all companion archives for a release before publishing the main package so every supported installation platform has its exact-version dependency available. Scoped packages must be published with public access, for example `npm publish <archive.tgz> --access public`.
 
 ## License
 

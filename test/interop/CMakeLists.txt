@@ -8,3 +8,9 @@ target_link_libraries(ddsts_c_peer PRIVATE CycloneDDS::ddsc interop_types)
 idlc_generate(TARGET xcdr_types FILES Xcdr.idl DEFINES C_PEER_EVOLVED=1 DEFAULT_EXTENSIBILITY final)
 add_executable(ddsts_xcdr_peer xcdr-peer.c)
 target_link_libraries(ddsts_xcdr_peer PRIVATE CycloneDDS::ddsc xcdr_types)
+if(WIN32)
+  set_target_properties(ddsts_c_peer ddsts_xcdr_peer PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
+  add_custom_target(peer_runtime ALL
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CycloneDDS::ddsc>" "${CMAKE_BINARY_DIR}"
+    VERBATIM)
+endif()
