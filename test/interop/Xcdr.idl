@@ -39,3 +39,16 @@ module Xcdr {
     sequence<sequence<long, 4>, 4> lists;
   };
 };
+
+module Devices {
+  @final struct Reading {
+    string<64> label;
+    @key unsigned long sensor;
+    @key string<32> site;
+    double temperature;
+  };
+  @mutable struct Status {
+    @key @id(9) unsigned long long serial;
+    @id(4) boolean online;
+  };
+};

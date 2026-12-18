@@ -23,6 +23,12 @@ static bool mut_ok(const Xcdr_Mut *m) {
     m->small == -123 && m->required && m->future == 0 && app_ok(&m->app);
 }
 static bool check_and_update(const char *mode, void *sample) {
+  if (strcmp(mode, "keyed") == 0) {
+    Devices_Reading *p = sample;
+    if (p->sensor != 3 || strcmp(p->site, "Hamburg") || p->temperature != 19.5) return false;
+    p->temperature = 20;
+    return true;
+  }
   if (strcmp(mode, "plain") == 0) {
     Xcdr_Plain *p = sample;
     if (p->tag != 7 || p->serial != INT64_C(0x0102030405060708) || p->amount != 1.25 || p->numbers._length != 2 || p->numbers._buffer[0] != -1 || p->numbers._buffer[1] != INT64_MAX) return false;
@@ -43,7 +49,9 @@ static bool check_and_update(const char *mode, void *sample) {
 int main(int argc, char **argv) {
   if (argc != 3) return 1;
   const char *mode = argv[1], *suffix = argv[2];
-  const dds_topic_descriptor_t *desc = strcmp(mode, "plain") == 0 ? &Xcdr_Plain_desc :
+  const bool keyed = strcmp(mode, "keyed") == 0;
+  dds_instance_handle_t received = DDS_HANDLE_NIL;
+  const dds_topic_descriptor_t *desc = keyed ? &Devices_Reading_desc : strcmp(mode, "plain") == 0 ? &Xcdr_Plain_desc :
     strcmp(mode, "appendable") == 0 ? &Xcdr_App_desc : strcmp(mode, "mutable") == 0 ? &Xcdr_Mut_desc : &Xcdr_Nested_desc;
   char out_name[160], back_name[160];
   snprintf(out_name, sizeof(out_name), "DDSTS_Xcdr_Out_%s", suffix);
@@ -64,7 +72,11 @@ int main(int argc, char **argv) {
     dds_return_t n = dds_take(reader, &sample, &info, 1, 1);
     if (n < 0) break;
     if (n == 1) {
-      if (info.valid_data) {
+      if (keyed && received && info.instance_handle == received && info.instance_state == DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE) {
+        Devices_Reading key = { .sensor = 3, .site = "Hamburg" };
+        if (dds_dispose(writer, &key) == DDS_RETCODE_OK && dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK)
+          result = 0;
+      } else if (info.valid_data && !received) {
         if (!check_and_update(mode, sample)) {
           fprintf(stderr, "Invalid %s sample decoded by C peer\n", mode);
           dds_return_loan(reader, &sample, 1); result = 5; break;
@@ -74,7 +86,10 @@ int main(int argc, char **argv) {
           if (dds_get_publication_matched_status(writer, &matched) == DDS_RETCODE_OK && matched.current_count) break;
           dds_sleepfor(DDS_MSECS(100));
         }
-        if (dds_write(writer, sample) == DDS_RETCODE_OK && dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK) result = 0;
+        if (dds_write(writer, sample) == DDS_RETCODE_OK && dds_wait_for_acks(writer, DDS_SECS(2)) == DDS_RETCODE_OK) {
+          if (keyed) received = info.instance_handle;
+          else result = 0;
+        }
       }
       dds_return_loan(reader, &sample, n);
       if (result == 0) break;

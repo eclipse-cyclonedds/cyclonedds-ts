@@ -70,7 +70,7 @@ try {
   assert.deepEqual(downloads, [`/tar/${platform.cyclonedds.platform}.tgz`], 'npm must download only the matching optional platform dependency');
   const installedMain = JSON.parse(await readFile(join(temp, 'node_modules/@cyclonedds/ts/package.json'), 'utf8'));
   if (installedMain.dependencies && Object.keys(installedMain.dependencies).length) throw new Error('Main package unexpectedly requires build-time dependencies');
-  await writeFile(join(temp, 'Message.idl'), '@mutable struct Message { @id(9) long id; @id(2) string text; };\n');
+  await writeFile(join(temp, 'Message.idl'), '@mutable struct Message { @key @id(9) long id; @id(2) string text; };\n');
   // This launcher must discover the bundled compiler and backend with no installed core.
   execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
   // The bundled idlc also retains its standard -l ts interface.
@@ -87,6 +87,7 @@ try {
   const reader = topic.createReader({ reliability: 'reliable' });
   const writer = topic.createWriter({ reliability: 'reliable' });
   const value = { id: 42, text: 'self-contained npm package' };
+  const handle = writer.registerInstance({ id: value.id });
   let received;
   const deadline = Date.now() + 10000;
   while (!received && Date.now() < deadline) {
@@ -95,6 +96,10 @@ try {
     received = reader.take()[0];
   }
   assert.deepEqual(received, value);
+  assert.equal(reader.lookupInstance(value), handle);
+  writer.dispose(handle);
+  assert.equal(reader.takeWithInfo()[0].info.instanceState, 'disposed');
+  writer.unregisterInstance(handle);
 } finally { participant.close(); }
 `);
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, env, stdio: 'pipe', timeout: 20000 });
