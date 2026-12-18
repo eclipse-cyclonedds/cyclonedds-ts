@@ -52,3 +52,32 @@ module Devices {
     @id(4) boolean online;
   };
 };
+
+module Mapping {
+  @final union Command switch(@key long) { case 1: string msg; default: double number; };
+  enum Mode { Idle, @value(4) Active, Paused };
+  typedef sequence<Mode, 4> History;
+  typedef long Pair[2];
+  @final union Choice switch (Mode) {
+    case Idle: long count;
+    case Active: string<32> text;
+    default: Pair numbers;
+  };
+  @mutable union Change switch(long) {
+    case -1: case 4: @id(9) Mode state;
+    default: @id(12) long count;
+  };
+  @mutable struct Update {
+    @id(3) Change change;
+    @id(10) @optional boolean enabled;
+    @id(42) @optional Mode previous;
+  };
+  @final struct Packet {
+    Choice selection;
+    History modes;
+    @optional double measurement;
+    @optional string<24> comment;
+    long tail;
+  };
+  @final struct Event { @key long id; Choice detail; @optional Mode previous; };
+};

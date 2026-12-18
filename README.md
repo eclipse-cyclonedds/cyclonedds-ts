@@ -305,7 +305,7 @@ struct Status {
 };
 ```
 
-Generate these normally with `idlc -l ts` or `npx idlts`. Mutable members are matched by their resolved IDs rather than declaration order. Unknown members without `must_understand` are skipped; absent members receive their DDS zero defaults. Unknown `must_understand` members and missing known non-optional `must_understand` members reject the sample. Appendable readers skip trailing fields from newer writers and default missing trailing fields from older writers. Malformed delimiters, member lengths, and duplicate mutable IDs are rejected.
+Generate these normally with `idlc -l ts` or `npx idlts`. Mutable members are matched by their resolved IDs rather than declaration order. Unknown members without `must_understand` are skipped; absent required members receive their type defaults, and absent optional members are omitted. Unknown `must_understand` members and missing known non-optional `must_understand` members reject the sample. Appendable readers skip trailing fields from newer writers and default missing trailing fields from older writers. Malformed delimiters, member lengths, and duplicate mutable IDs are rejected.
 
 Select XCDR2 explicitly for a final type's writer with:
 
@@ -316,15 +316,54 @@ const reader = topic.createReader({ reliability: 'reliable' });
 
 Readers accept all representations supported by their type unless `dataRepresentation` restricts them to one. Writers select one representation, and `write()` uses the matching TypeScript serializer. Unsupported choices fail when the endpoint is created. For direct serialization, `TypeSupport.serialize(value, { representation: 'xcdr2', endianness: 'big' })` selects both explicitly; deserialization detects them from the encapsulation header.
 
-Optional members and unions remain outside the current implementation.
+## Enums, typedefs, unions and optional members
+
+The generator exports enum constants in both TypeScript and JavaScript. In TypeScript the enum name also denotes the union of its numeric values. A `typedef` produces a TypeScript alias. The codec follows the underlying type, including sequence bounds and fixed array dimensions.
+
+```idl
+enum Mode { Idle, @value(4) Active, Paused };
+typedef sequence<Mode, 4> History;
+
+@final union Choice switch (Mode) {
+  case Idle: long count;
+  case Active: string<32> text;
+  default: double reading;
+};
+
+@final struct Packet {
+  Choice selection;
+  History modes;
+  @optional double measurement;
+};
+```
+
+Generate this example with `npx idlts Packet.idl -o generated`.
+
+```ts
+import { Mode, PacketType, type Packet } from './generated/Packet.js';
+
+const packet: Packet = {
+  selection: { discriminator: Mode.Active, value: 'ready' },
+  modes: [Mode.Idle, Mode.Active]
+};
+const bytes = PacketType.serialize(packet, { representation: 'xcdr2' });
+const decoded = PacketType.deserialize(bytes);
+console.log(decoded.selection, decoded.measurement); // measurement is undefined
+```
+
+- Enums honor explicit values, `@bit_bound` and `@default_literal`. Unknown numeric values fail serialization and deserialization.
+- Unions use `{ discriminator, value }`. Multiple labels can select the same branch. If no label matches and there is no default branch, supply only `{ discriminator }`. The codec checks the branch at runtime, including for integer discriminators whose default range TypeScript cannot express precisely.
+- A union can be a topic or a nested value. Use `switch (@key long)` to key a union by its discriminator. The native dynamic type API used by keyed topics requires union case labels to fit a 32-bit image. Unkeyed unions also support 64-bit labels with `bigint` discriminators. IDL `char` maps to a numeric byte.
+- Omit an `@optional` property when its value is absent. The codec preserves zero, false and empty strings as present values. In XCDR1 final structs, optionals use parameter headers. In XCDR2, final and appendable structs use presence flags and mutable structs omit absent members. Optional keys are invalid.
+- Regenerate mappings after upgrading the generator and runtime together. The generated JavaScript exports runtime values and type supports. Type aliases exist only in the TypeScript output.
 
 ## Initial scope
 
-Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, booleans, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
+Supported IDL: preprocessing/includes, macro definitions, constants in bounds, modules, final/appendable/mutable structs with or without `@key`, nested struct references, enums, typedefs, unions, optional members, booleans, `char`, signed/unsigned 8/16/32/64-bit integers, floats/doubles, UTF-8 strings, bounded strings, sequences, bounded sequences, and one-dimensional fixed arrays. Integer types wider than 32 bits map to `bigint`; other numeric types map to `number`. Bounds and integer ranges are checked. Samples are limited to 16 MiB and collections to one million elements. String bounds are measured in UTF-8 bytes. Non-finite floating point input is rejected.
 
 The codec supports XCDR1 for final type graphs and XCDR2 for final, appendable and mutable type graphs. Both byte orders can be serialized and deserialized. DDS writers use little-endian output. The npm launcher and CMake helper pass final as the default extensibility; use `@final` in IDL or `idlc -x final` explicitly when invoking the native compiler. Peers should use the same extensibility.
 
-Not yet implemented: `#pragma keylist`, XCDR1 appendable/mutable encoding, enums/unions/typedefs, exported constant values, struct inheritance, optional/external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. For unkeyed topics, discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Keyed topics use the native dynamic type API. Full XTypes interoperability across vendors remains unverified.
+Not yet implemented: `#pragma keylist`, XCDR1 appendable/mutable encoding, exported constant values, struct inheritance, external members, wide characters/strings, recursive types, listeners/waitsets, loaned buffers, full QoS, and XTypes TypeInformation/TypeObject generation. Unsupported IDL syntax fails generation. For unkeyed topics, discovery currently matches topic/type names; schema fingerprints prevent incompatible local type interning but are not advertised for remote schema validation. Keyed topics use the native dynamic type API. Full XTypes interoperability across vendors remains unverified.
 
 This is an initial implementation, not a production-complete DDS API. Next steps are generated XTypes metadata, broader IDL coverage, and native event-driven receive notifications.
 
@@ -344,7 +383,7 @@ DDSTS_C_PEER="$PWD/build/interop/ddsts_c_peer" \
   DDSTS_XCDR_PEER="$PWD/build/interop/ddsts_xcdr_peer" npm run test:integration
 ```
 
-Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` adds XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
+Tests verify direct `idlc -l ts` loading, Cyclone preprocessing/includes/macros, generator diagnostics, generated TypeScript compilation, executable JavaScript mappings, CDR golden bytes, big-endian decoding, alignment, bounds, and malformed inputs. Integration tests exercise native entity lifecycle, keyed registration, lookup, disposal, unregister and serialized DDS delivery. With `DDSTS_C_PEER` set, an independent C process receives a TypeScript-serialized XCDR1 sample and sends a C-serialized reply over RTPS. `DDSTS_XCDR_PEER` checks enums, typedefs, unions and optional members in both XCDR1 and XCDR2, plus XCDR2 round trips for keyed, final, appendable, mutable and nested schemas with both input byte orders. Its separately generated C schema adds appendable/mutable fields and reorders mutable declarations, checking evolution as well as the C codec's optimized member length codes. This is the only code path in this repository that generates C sample structs.
 
 ## Assemble npm releases
 

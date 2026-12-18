@@ -3,28 +3,42 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DomainParticipant } from '../dist/index.js';
-import { Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
+import { Mapping_UpdateType, Mapping_PacketType, Mapping_Mode, Devices_ReadingType, Xcdr_PlainType, Xcdr_AppType, Xcdr_MutType, Xcdr_NestedType } from '../build/xcdr-generated/Xcdr.mjs';
 const point = { tag: 7, serial: 0x0102030405060708n, amount: 1.25 };
 const plain = { ...point, numbers: [-1n, (1n << 63n) - 1n] };
 const app = { id: 42, text: 'TypeScript to C', point, labels: ['hi', 'ä'],
   points: [point, { tag: 9, serial: -7n, amount: -2.5 }], names: ['A', 'B'] };
 const mut = { id: 42, text: 'TypeScript to C', point, serial: point.serial, values: [-1, 2, 3], wide: [-1n, (1n << 63n) - 1n], raw: [0, 128, 255], small: -123, required: true, app };
 const nested = { tag: 7, app, mut, lists: [[1, 2], [-3]] };
-const cases = [['keyed', Devices_ReadingType, { label: 'north', site: 'Hamburg', sensor: 3, temperature: 19.5 }], ['plain', Xcdr_PlainType, plain], ['appendable', Xcdr_AppType, app], ['mutable', Xcdr_MutType, mut], ['nested', Xcdr_NestedType, nested]];
-for (const [mode, support, value] of cases) {
-  test(`native XCDR2 ${mode} endpoints select the matching data representation`, { timeout: 15000 }, async () => {
+const packet = { selection: { discriminator: Mapping_Mode.Active, value: 'ready' }, modes: [Mapping_Mode.Idle, Mapping_Mode.Paused],
+  measurement: 3.25, tail: 42 };
+const reply = { ...packet, selection: { discriminator: Mapping_Mode.Paused, value: [17, -9] }, measurement: 4.5 };
+const reading = { label: 'north', site: 'Hamburg', sensor: 3, temperature: 19.5 };
+const cases = [
+  ['mapping1', Mapping_PacketType, packet, reply, 'xcdr1'],
+  ['mapping2', Mapping_PacketType, packet, reply],
+  ['update', Mapping_UpdateType, { change: { discriminator: -1, value: Mapping_Mode.Active }, enabled: false },
+    { change: { discriminator: 7, value: 15 }, enabled: true }],
+  ['keyed', Devices_ReadingType, reading, { ...reading, temperature: 20 }],
+  ['plain', Xcdr_PlainType, plain, { ...plain, tag: 10 }],
+  ['appendable', Xcdr_AppType, app, { ...app, text: 'C to TypeScript' }],
+  ['mutable', Xcdr_MutType, mut, { ...mut, text: 'C to TypeScript' }],
+  ['nested', Xcdr_NestedType, nested, { ...nested, tag: 10 }]
+];
+for (const [mode, support, value, expected, representation = 'xcdr2'] of cases) {
+  test(`native ${representation} ${mode} endpoints select the matching data representation`, { timeout: 15000 }, async () => {
     const participant = new DomainParticipant();
     try {
       const topic = participant.createTopic(`DDSTS_Xcdr_Local_${mode}_${process.pid}`, support);
-      if (mode !== 'plain' && mode !== 'keyed') assert.throws(() => topic.createWriter({ dataRepresentation: 'xcdr1' }), /unsupported/i);
-      const writer = topic.createWriter({ reliability: 'reliable', dataRepresentation: 'xcdr2' });
+      if (!support.representations.includes('xcdr1')) assert.throws(() => topic.createWriter({ dataRepresentation: 'xcdr1' }), /unsupported/i);
+      const writer = topic.createWriter({ reliability: 'reliable', dataRepresentation: representation });
       const reader = topic.createReader({ reliability: 'reliable' });
       let result; const end = Date.now() + 10000;
       while (!result && Date.now() < end) { writer.write(value); await sleep(100); result = reader.take()[0]; }
       assert.deepEqual(result, value);
     } finally { participant.close(); }
   });
-  for (const endianness of ['little', 'big']) test(`independent C peer: XCDR2 ${mode}, ${endianness}-endian input`, {
+  for (const endianness of ['little', 'big']) test(`independent C peer: ${representation} ${mode}, ${endianness}-endian input`, {
     timeout: 20000, skip: !process.env.DDSTS_XCDR_PEER
   }, async () => {
     const suffix = `${process.pid}_${mode}_${endianness}`;
@@ -34,17 +48,16 @@ for (const [mode, support, value] of cases) {
     const exit = new Promise((resolve, reject) => { peer.on('error', reject); peer.on('exit', code => { exited = true; resolve(code); }); });
     const participant = new DomainParticipant();
     try {
-      const wireType = { ...support, serialize: value => support.serialize(value, { representation: 'xcdr2', endianness }) };
+      const wireType = { ...support, serialize: value => support.serialize(value, { representation, endianness }) };
       const out = participant.createTopic(`DDSTS_Xcdr_Out_${suffix}`, wireType);
       const back = participant.createTopic(`DDSTS_Xcdr_Back_${suffix}`, support);
-      const writer = out.createWriter({ reliability: 'reliable', dataRepresentation: 'xcdr2' });
-      const reader = back.createReader({ reliability: 'reliable', dataRepresentation: 'xcdr2' });
+      const writer = out.createWriter({ reliability: 'reliable', dataRepresentation: representation });
+      const reader = back.createReader({ reliability: 'reliable', dataRepresentation: representation });
       let result; const end = Date.now() + 15000;
       while (!result && Date.now() < end) {
         writer.write(value); await sleep(100); result = reader.take()[0];
         if (exited && !result) break;
       }
-      const expected = mode === 'keyed' ? { ...value, temperature: 20 } : mode === 'plain' || mode === 'nested' ? { ...value, tag: 10 } : { ...value, text: 'C to TypeScript' };
       assert.deepEqual(result, expected, stderr || 'No C peer reply');
       if (mode === 'keyed') {
         writer.dispose({ sensor: value.sensor, site: value.site });

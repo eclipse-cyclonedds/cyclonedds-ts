@@ -5,6 +5,7 @@
 #include <napi.h>
 #include <memory>
 #include <map>
+#include <vector>
 #include <stdexcept>
 #include <string>
 
@@ -19,18 +20,24 @@ struct DynamicType {
   DynamicType(const DynamicType &) = delete;
   ~DynamicType() { dds_dynamic_type_unref(&value); }
 };
-inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, std::string name, unsigned depth) {
-  if (depth > 128) throw std::invalid_argument("Excessive DDS type nesting");
-  const auto kind = schema.Get("kind").As<Napi::String>().Utf8Value();
-  dds_dynamic_type_descriptor_t desc{};
+inline dds_dynamic_type_kind_t typeKind(Napi::Object schema, const std::string &kind) {
   static const std::map<std::string, dds_dynamic_type_kind_t> kinds = {
     {"boolean", DDS_DYNAMIC_BOOLEAN}, {"int8", DDS_DYNAMIC_INT8}, {"uint8", DDS_DYNAMIC_UINT8},
     {"int16", DDS_DYNAMIC_INT16}, {"uint16", DDS_DYNAMIC_UINT16}, {"int32", DDS_DYNAMIC_INT32},
     {"uint32", DDS_DYNAMIC_UINT32}, {"int64", DDS_DYNAMIC_INT64}, {"uint64", DDS_DYNAMIC_UINT64},
     {"float32", DDS_DYNAMIC_FLOAT32}, {"float64", DDS_DYNAMIC_FLOAT64}, {"string", DDS_DYNAMIC_STRING8},
+    {"enum", DDS_DYNAMIC_ENUMERATION}, {"union", DDS_DYNAMIC_UNION},
     {"array", DDS_DYNAMIC_ARRAY}, {"sequence", DDS_DYNAMIC_SEQUENCE}, {"struct", DDS_DYNAMIC_STRUCTURE}
   };
-  desc.kind = kind == "uint8" && schema.Get("octet").ToBoolean().Value() ? DDS_DYNAMIC_BYTE : kinds.at(kind);
+  if (kind == "uint8" && schema.Get("octet").ToBoolean().Value()) return DDS_DYNAMIC_BYTE;
+  if (kind == "uint8" && schema.Get("char8").ToBoolean().Value()) return DDS_DYNAMIC_CHAR8;
+  return kinds.at(kind);
+}
+inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, std::string name, unsigned depth) {
+  if (depth > 128) throw std::invalid_argument("Excessive DDS type nesting");
+  const auto kind = schema.Get("kind").As<Napi::String>().Utf8Value();
+  dds_dynamic_type_descriptor_t desc{};
+  desc.kind = typeKind(schema, kind);
   if (depth && schema.Has("typeName")) name = schema.Get("typeName").As<Napi::String>().Utf8Value();
   desc.name = name.c_str();
   auto limit = schema.Get(kind == "array" ? "length" : "bound");
@@ -40,15 +47,42 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
     desc.element_type.kind = DDS_DYNAMIC_TYPE_KIND_DEFINITION;
     desc.element_type.type.type = build(participant, schema.Get("element").As<Napi::Object>(), name + "_element", depth + 1);
   }
+  if (kind == "union") {
+    auto disc = schema.Get("discriminator").As<Napi::Object>();
+    const auto discKind = disc.Get("kind").As<Napi::String>().Utf8Value();
+    if (discKind == "enum") {
+      desc.discriminator_type.kind = DDS_DYNAMIC_TYPE_KIND_DEFINITION;
+      desc.discriminator_type.type.type = build(participant, disc, name + "_disc", depth + 1);
+    } else {
+      desc.discriminator_type.kind = DDS_DYNAMIC_TYPE_KIND_PRIMITIVE;
+      desc.discriminator_type.type.primitive = typeKind(disc, discKind);
+    }
+  }
   DynamicType type(dds_dynamic_type_create(participant, desc));
-  if (kind == "struct") {
+  if (kind == "struct" || kind == "union" || kind == "enum") {
     const auto ext = schema.Get("extensibility");
     if (ext.IsString()) {
       const auto mode = ext.As<Napi::String>().Utf8Value();
       check(dds_dynamic_type_set_extensibility(&type.value, mode == "mutable" ? DDS_DYNAMIC_TYPE_EXT_MUTABLE :
         mode == "appendable" ? DDS_DYNAMIC_TYPE_EXT_APPENDABLE : DDS_DYNAMIC_TYPE_EXT_FINAL));
     }
-    const auto fields = schema.Get("fields").As<Napi::Array>();
+  }
+  if (kind == "enum") {
+    auto literals = schema.Get("literals").As<Napi::Object>();
+    auto names = literals.GetPropertyNames();
+    auto initial = schema.Get("defaultValue").As<Napi::Number>().Int32Value();
+    check(dds_dynamic_type_set_bit_bound(&type.value, schema.Get("bitBound").As<Napi::Number>().Uint32Value()));
+    for (uint32_t i = 0; i < names.Length(); ++i) {
+      auto literal = names.Get(i).As<Napi::String>().Utf8Value();
+      auto number = literals.Get(literal).As<Napi::Number>().Int32Value();
+      check(dds_dynamic_type_add_enum_literal(&type.value, literal.c_str(),
+        {DDS_DYNAMIC_ENUM_LITERAL_VALUE_EXPLICIT, number}, number == initial));
+    }
+  }
+  if (kind == "struct" || kind == "union") {
+    if (kind == "union" && schema.Get("key").ToBoolean().Value())
+      check(dds_dynamic_member_set_key(&type.value, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, true));
+    const auto fields = schema.Get(kind == "union" ? "cases" : "fields").As<Napi::Array>();
     for (uint32_t i = 0; i < fields.Length(); ++i) {
       auto field = fields.Get(i).As<Napi::Object>();
       auto memberName = field.Get("name").As<Napi::String>().Utf8Value();
@@ -56,10 +90,24 @@ inline dds_dynamic_type_t build(dds_entity_t participant, Napi::Object schema, s
       member.name = memberName.c_str();
       member.index = DDS_DYNAMIC_MEMBER_INDEX_END;
       member.id = field.Has("id") ? field.Get("id").As<Napi::Number>().Uint32Value() : i;
+      std::vector<int32_t> labels;
+      if (kind == "union") {
+        auto values = field.Get("labels").As<Napi::Array>();
+        for (uint32_t j = 0; j < values.Length(); ++j) {
+          auto label = values.Get(j).ToNumber();
+          if (label.DoubleValue() < INT32_MIN || label.DoubleValue() > UINT32_MAX)
+            throw std::invalid_argument("Dynamic union labels must fit in 32 bits");
+          labels.push_back(label.Int32Value());
+        }
+        member.num_labels = values.Length();
+        member.labels = labels.data();
+        member.default_label = field.Get("default").ToBoolean().Value();
+      }
       member.type.kind = DDS_DYNAMIC_TYPE_KIND_DEFINITION;
       member.type.type.type = build(participant, field.Get("type").As<Napi::Object>(), name + "_" + memberName, depth + 1);
       // add_member takes ownership of the child.
       check(dds_dynamic_type_add_member(&type.value, member));
+      if (field.Get("optional").ToBoolean().Value()) check(dds_dynamic_member_set_optional(&type.value, member.id, true));
       if (field.Get("key").ToBoolean().Value()) check(dds_dynamic_member_set_key(&type.value, member.id, true));
       if (field.Get("mustUnderstand").ToBoolean().Value()) check(dds_dynamic_member_set_must_understand(&type.value, member.id, true));
     }
