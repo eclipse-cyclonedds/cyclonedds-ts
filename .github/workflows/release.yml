@@ -1,4 +1,4 @@
-name: Release checks
+name: Release
 on:
   pull_request:
   push:
@@ -30,6 +30,7 @@ jobs:
       matrix: ${{ steps.list.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+      - run: npm run release:version -- --check
       - id: list
         run: echo "matrix=$(node .github/targets.mjs)" >> "$GITHUB_OUTPUT"
 
@@ -117,6 +118,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -126,7 +130,57 @@ jobs:
           merge-multiple: true
           path: build/packages
       - run: npm run release:check
+      - run: node scripts/release-notes.mjs > build/packages/RELEASE_NOTES.md
       - uses: actions/upload-artifact@v4
         with:
           name: npm-release
           path: build/packages
+
+  publish:
+    needs: assemble
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.repository.private == false && vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-24.04
+    environment: npm
+    concurrency: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-release
+          path: build/packages
+      - name: Verify the tested archives before publishing
+        run: |
+          (cd build/packages && sha256sum --strict -c SHA256SUMS)
+          npm run release:check
+      - name: Publish companions then the main package using npm trusted publishing
+        run: node scripts/publish.mjs
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-release
+          path: build/packages
+      - name: Create the release and attach the verified archives
+        working-directory: build/packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Cyclone DDS TypeScript $GITHUB_REF_NAME" --notes-file RELEASE_NOTES.md \
+            SHA256SUMS ./*.tgz

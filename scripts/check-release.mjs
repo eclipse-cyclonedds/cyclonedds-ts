@@ -21,6 +21,8 @@ for (const filename of archives) {
   const json = file => JSON.parse(tar('-xOzf', path, 'package/' + file));
   const manifest = json('package.json');
   assert.equal(manifest.version, pkg.version);
+  assert.deepEqual(manifest.repository, pkg.repository);
+  assert.ok([pkg.name, ...Object.keys(pins)].includes(manifest.name));
   assert.equal(filename, manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
   const required = ['LICENSE'];
   if (manifest.name === pkg.name) {

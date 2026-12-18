@@ -3,6 +3,10 @@
   "version": "11.1.0",
   "description": "Native TypeScript bindings for Eclipse Cyclone DDS, built for Node.js applications.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/trittsv/cyclonedds-ts.git"
+  },
   "license": "(EPL-2.0 OR BSD-3-Clause)",
   "engines": {
     "node": ">=20"
@@ -26,7 +30,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/cli.test.mjs test/generator.test.mjs test/platform.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
+    "test": "npm run build && node --test test/cli.test.mjs test/generator.test.mjs test/platform.test.mjs test/release.test.mjs test/serialization.test.mjs test/version.test.mjs test/xcdr2.test.mjs",
     "generate:example": "node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated",
     "generate:instances": "node src/idlts/cli.mjs examples/instances/Reading.idl -o examples/instances/generated",
     "examples": "npm run build && npm run generate:example && npm run generate:instances && node examples/instances/lifecycle.mjs && node examples/diagnostics/matching.mjs && node examples/loans/frames.mjs",
@@ -43,6 +47,8 @@
     "generate:xcdr-test": "node src/idlts/cli.mjs test/interop/Xcdr.idl -o build/xcdr-generated",
     "benchmark": "npm run build && npm run generate:example && node benchmarks/run.mjs",
     "build:native": "node scripts/build-native.mjs",
+    "release:version": "node scripts/release-version.mjs",
+    "release:notes": "node scripts/release-notes.mjs",
     "release:check": "node scripts/check-release.mjs"
   },
   "devDependencies": {

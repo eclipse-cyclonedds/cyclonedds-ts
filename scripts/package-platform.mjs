@@ -107,7 +107,7 @@ await copyFile(join(root, 'LICENSE'), join(output, 'LICENSE'));
 await copyFile(join(source, 'LICENSE'), join(output, 'licenses/CycloneDDS-LICENSE'));
 await copyFile(join(source, 'NOTICE.md'), join(output, 'licenses/CycloneDDS-NOTICE.md'));
 const metadata = {
-  name: platform.name, version: pkg.version,
+  name: platform.name, version: pkg.version, repository: pkg.repository,
   description: `Native Cyclone DDS runtime and IDL tools for ${key}`,
   license: pkg.license, os: [platform.os], cpu: [platform.cpu],
   ...(platform.libc ? { libc: platform.libc } : {}),

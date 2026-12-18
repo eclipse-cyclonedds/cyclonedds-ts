@@ -75,5 +75,66 @@ selection, IDL compilation and DDS delivery in a fresh project.
 Collect one main archive and the eight companions in a clean directory.
 Run ``npm run release:check -- /path/to/archives`` to validate the file set,
 versions, dependencies and contents and write ``SHA256SUMS``. The release
-workflow performs these steps and saves artifacts. Publication is a separate
-maintainer action. Publish all companions before the main package.
+workflow saves these files and ``RELEASE_NOTES.md`` as the
+``npm-release`` artifact.
+
+Prepare a release
+-----------------
+
+Use the exact numeric Cyclone DDS core release in place of ``X.Y.Z``.
+Run from the repository root with Git history and tags available.
+
+.. code-block:: console
+
+   $ npm run release:version -- X.Y.Z
+   $ npm run release:version -- --check
+   $ npm run release:notes --silent
+
+Review and commit the synchronized package manifests, lockfiles and
+documentation. The version command creates no commit or tag. CI checks
+for drift before building the matrix. Release notes include non-merge
+commits since the previous reachable numeric release tag. The first
+release includes the full non-merge history.
+
+Configure trusted publishing
+-----------------------------
+
+Publication is disabled by default. Before enabling it, confirm ownership
+of the npm scope and the nine package names listed above. Complete any
+initial package registration required by npm. Keep the GitHub repository
+public for provenance. If the project moves, update ``repository.url`` in
+``package.json`` before building the archives.
+
+#. Protect release tags and create a GitHub deployment environment named
+   ``npm``. Restrict it to release tags and configure required reviewers.
+#. Configure an `npm trusted publisher <https://docs.npmjs.com/trusted-publishers/>`_
+   for the main package and each native companion. Use the exact GitHub
+   owner and repository from ``package.json``, workflow filename
+   ``release.yml`` and environment ``npm``. Allow publishing. Check npm's
+   validation window before scheduling the first release.
+#. Set the GitHub Actions repository variable ``NPM_PUBLISH`` to ``true``
+   when all nine packages are ready. The publishing job uses GitHub-hosted
+   Linux, Node.js 24 and npm 11.5.1 or later. It requests a short-lived
+   OIDC credential and explicitly enables provenance. No npm token is
+   needed.
+
+Publish and recover
+-------------------
+
+Push a protected ``X.Y.Z`` or ``vX.Y.Z`` tag pointing to the reviewed
+version commit. The core tag must be ``X.Y.Z``. Branch builds, pull
+requests and manual runs only produce test artifacts. After the test
+matrix and manual succeed, review the artifact before approving the
+``npm`` deployment.
+
+The job checks the downloaded checksums and package contents, then
+publishes the eight public native companions before the main package.
+A separate job creates the GitHub Release and attaches all nine archives
+and ``SHA256SUMS``. Check the provenance links on the npm package pages.
+
+If publication stops midway, rerun the failed jobs in the original run
+to reuse the same bytes. An existing version is skipped only if the
+registry reports matching SHA-512 integrity and provenance. Conflicting
+versions or a newer ``latest`` stop publication. Investigate discrepancies
+before proceeding. If only GitHub Release creation fails, check for a
+partial draft and retry that job independently.

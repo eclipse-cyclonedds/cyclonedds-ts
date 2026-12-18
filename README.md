@@ -70,7 +70,7 @@ The glibc package metadata records the build host's glibc version as a conservat
 
 The compiler runs on the development machine; the native runtime must match the deployment machine. Generated `.ts` and `.mjs` files are portable. For cross-platform deployment, install dependencies on the target platform rather than copying `node_modules` from the development machine. For a production install without compiler tools, a separate runtime-only distribution may be added later; the initial companion contains both.
 
-This repository now assembles and tests the package archives, but publishing to the npm registry is a separate release step. Local archives can be installed together before publication:
+The workflow assembles and tests archives by default. Registry publication requires a release tag and explicit enablement. Local archives can be installed together before publication.
 
 ```sh
 # Example for macOS ARM64; substitute the companion for your machine.
@@ -584,7 +584,24 @@ Linux packaging requires `patchelf`. Windows packaging validates PE architecture
 
 The companion is staged under `build/npm/<platform>`. `test:package` produces main and companion `.tgz` archives under `build/packages`, serves a temporary local registry, and installs only the main archive in a fresh project. It checks that npm downloads only the matching companion, then exercises the bundled compiler, generated mapping, and native DDS delivery without source-tree paths or system Cyclone configuration.
 
-Before publishing, run the package smoke tests on all eight supported platform and architecture combinations. Publish all companion archives for a release before publishing the main package so every supported installation platform has its exact-version dependency available. Scoped packages must be published with public access, for example `npm publish <archive.tgz> --access public`.
+### Release automation
+
+Use the exact Cyclone DDS core version in place of `X.Y.Z`. The version
+command updates the package, all native dependency pins, lockfiles, manual
+and installation examples. It creates no commit or tag.
+
+```sh
+npm run release:version -- X.Y.Z
+npm run release:version -- --check
+npm run release:notes --silent
+```
+
+By default the workflow produces `npm-release` with nine archives,
+`SHA256SUMS` and `RELEASE_NOTES.md`. To enable publication, follow the
+[trusted publishing setup](docs/manual/distribution.rst) for all nine
+packages. A matching tag push then publishes the verified native companions
+before the main package using GitHub OIDC and npm provenance. The final job
+creates a GitHub Release with notes, archives and checksums.
 
 ## License
 
