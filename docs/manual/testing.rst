@@ -41,7 +41,7 @@ Quality assurance
 -----------------
 
 Run these commands from the checkout after the native build. Each npm
-command rebuilds the TypeScript code and generates its IDL fixtures.
+command rebuilds the TypeScript code and generates any needed IDL fixtures.
 
 Stress delivery and shutdown
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -58,6 +58,28 @@ arrive. Cycles alternate between XCDR2 and XCDR1. The run has a ten-minute
 timeout. JSON output includes resident memory, JavaScript heap usage and
 external memory in bytes after explicit garbage collection. Use these
 samples to investigate growth across cycles.
+
+Soak long-lived endpoints
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: console
+
+   $ npm run test:soak -- --seconds 3600 --rss-mib 128 --heap-mib 32
+
+The defaults above keep two reliable writer and reader pairs open for
+one hour. The test alternates XCDR1 and XCDR2, ordinary and loaned
+delivery, and checks sequence numbers, payload bytes, WaitSet wakeups
+and loan detachment. Once per second it creates a second reader, checks
+the burst and closes the reader with an iterator pending. It uses
+loopback unless ``CYCLONEDDS_URI`` is set.
+
+The JSON lines report elapsed milliseconds, verified primary deliveries,
+reader rotations and memory in bytes after explicit garbage collection.
+The baseline is the first measurement after the shorter of 60 seconds
+or one fifth of the run. The test fails if sampled resident memory grows
+by more than 128 MiB or the JavaScript heap grows by more than 32 MiB
+from that baseline. Adjust the budgets for local diagnostics. A passing
+soak cannot rule out small leaks. Use Memcheck for native allocations.
 
 Check native allocations
 ~~~~~~~~~~~~~~~~~~~~~~~~

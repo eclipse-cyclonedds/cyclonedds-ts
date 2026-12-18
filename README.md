@@ -531,6 +531,17 @@ The integration suite checks strict and assignable type matching, same-name sche
 
 ## Quality assurance
 
+`npm run api:check` compares the package with the [reviewed API](api/public.md).
+Run `npm run api:update` only for intentional changes and review the diff.
+`npm run test:soak` keeps reliable XCDR1 and XCDR2 endpoints active for one
+hour and checks delivery, loan return, reader teardown and memory growth.
+
+To validate an unpacked `npm-release` artifact without repacking or publishing,
+run `npm run release:candidate -- --directory build/packages --seconds 3600`.
+The [candidate guide](docs/manual/distribution.rst) describes the checks,
+including compilation of a strict TypeScript consumer and an installed-package
+soak. Publication depends on this job.
+
 After building the native wrapper, run `npm run test:stress` for repeated
 DDS delivery and teardown, or `npm run test:fuzz` for seeded serialization
 checks. The [testing guide](docs/manual/testing.rst) explains how to replay

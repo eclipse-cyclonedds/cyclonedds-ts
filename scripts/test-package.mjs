@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Installs only local tarballs, then checks the distribution outside the source tree.
-import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,13 @@ import assert from 'node:assert/strict';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = {};
 for (let i = 2; i < process.argv.length; i += 2) {
-  if (!['--platform-dir', '--out', '--reuse'].includes(process.argv[i]) || !process.argv[i + 1]) throw new Error('Usage: test-package.mjs [--platform-dir directory] [--out archive-directory] [--reuse archive-directory]');
+  if (process.argv[i] === '--soak-seconds') {
+    const seconds = Number(process.argv[i + 1]);
+    if (!Number.isInteger(seconds) || seconds < 1 || seconds > 86400) throw Error('Expected 1 to 86400 soak seconds');
+    options.seconds = seconds;
+    continue;
+  }
+  if (!['--platform-dir', '--out', '--reuse'].includes(process.argv[i]) || !process.argv[i + 1]) throw new Error('Usage: test-package.mjs [--platform-dir directory] [--out archive-directory] [--reuse archive-directory] [--soak-seconds N]');
   options[process.argv[i]] = resolve(process.argv[i + 1]);
 }
 const output = options['--out'] ?? join(root, 'build/packages');
@@ -148,6 +154,17 @@ try {
   // and avoid requiring multicast socket support from emulated runners.
   env.CYCLONEDDS_URI = '<CycloneDDS><Domain><General><Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces><AllowMulticast>false</AllowMulticast></General></Domain></CycloneDDS>';
   execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, env, stdio: 'pipe', timeout: 20000 });
+  if (options.seconds) {
+    const run = (args, timeout = 30000) => execFileSync(process.execPath, args, {
+      cwd: temp, env, stdio: 'inherit', timeout, killSignal: 'SIGKILL'
+    });
+    run([join(root, 'scripts/check-api.mjs'), '--package', 'node_modules/@cyclonedds/ts']);
+    await copyFile(join(root, 'test/qa/consumer.mts'), join(temp, 'consumer.mts'));
+    run([join(root, 'node_modules/typescript/bin/tsc'), '--strict', '--noEmit', '--target', 'ES2022',
+      '--module', 'NodeNext', '--typeRoots', join(root, 'node_modules/@types'), '--types', 'node', 'consumer.mts']);
+    await copyFile(join(root, 'test/qa/soak.mjs'), join(temp, 'soak.mjs'));
+    run(['--expose-gc', 'soak.mjs', '--seconds', String(options.seconds)], options.seconds * 1000 + 30000);
+  }
   console.log(`Verified automatic npm platform selection, isolated installation, bundled idlc -l ts, generated mappings, and DDS delivery for ${platform.name}@${platform.version}`);
   console.log(JSON.stringify({ mainArchive, platformArchive }));
 } finally { await rm(temp, { recursive: true, force: true }); }
