@@ -9,7 +9,7 @@ entities. Each reader has its own history.
 
 .. code-block:: typescript
 
-   import { DomainParticipant } from 'cyclonedds';
+   import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 
    const participant = new DomainParticipant();
    try {

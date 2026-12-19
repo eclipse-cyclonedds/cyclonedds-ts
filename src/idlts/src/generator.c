@@ -5,9 +5,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-static const char *runtime = "cyclonedds";
+static const char *runtime = "@eclipse-cyclonedds/cyclonedds";
 static const idlc_option_t runtime_option = {
-  IDLC_STRING, { .string = &runtime }, 'f', "ts-runtime", "<module>", "Runtime import specifier (default: cyclonedds)."
+  IDLC_STRING, { .string = &runtime }, 'f', "ts-runtime", "<module>", "Runtime import specifier (default: @eclipse-cyclonedds/cyclonedds)."
 };
 static const idlc_option_t *options[] = { &runtime_option, NULL };
 IDLTS_EXPORT const idlc_option_t **generator_options(void) { return options; }

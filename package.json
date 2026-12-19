@@ -1,5 +1,5 @@
 {
-  "name": "cyclonedds",
+  "name": "@eclipse-cyclonedds/cyclonedds",
   "version": "11.1.0",
   "description": "Native TypeScript bindings for Eclipse Cyclone DDS, built for Node.js applications.",
   "type": "module",

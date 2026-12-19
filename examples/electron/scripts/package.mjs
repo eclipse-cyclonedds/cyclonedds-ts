@@ -4,10 +4,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const directory = fileURLToPath(new URL('../', import.meta.url));
 const appPackage = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'));
-const entry = fileURLToPath(import.meta.resolve('cyclonedds'));
+const entry = fileURLToPath(import.meta.resolve('@eclipse-cyclonedds/cyclonedds'));
 const wrapperRoot = dirname(dirname(entry));
 const wrapper = JSON.parse(await readFile(join(wrapperRoot, 'package.json'), 'utf8'));
-const platform = await import(new URL('./platform.js', import.meta.resolve('cyclonedds')).href);
+const platform = await import(new URL('./platform.js', import.meta.resolve('@eclipse-cyclonedds/cyclonedds')).href);
 const packaged = platform.installedArtifacts();
 // Development checkout fallback: use the companion assembled by package:platform.
 const nativeRoot = packaged ? dirname(dirname(packaged.native)) : join(wrapperRoot, 'build/npm', platform.platformKey());

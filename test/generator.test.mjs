@@ -86,7 +86,7 @@ test('the standard idlc -l ts command loads the TypeScript backend', async () =>
   for (const ext of ['ts', 'mjs']) {
     const generated = await readFile(join(dir, 'Demo.' + ext), 'utf8');
     assert.match(generated, /MsgType/);
-    assert.match(generated, /from ["']cyclonedds["']/);
+    assert.match(generated, /from ["']@eclipse-cyclonedds\/cyclonedds["']/);
   }
 }));
 test('npm launcher delegates IDL generation and options to Cyclone idlc', async () => fixture(async dir => {

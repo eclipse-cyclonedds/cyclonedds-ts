@@ -3,7 +3,7 @@ Distribution
 
 .. index:: npm, platform packages
 
-Install ``cyclonedds`` with optional dependencies enabled. npm selects
+Install ``@eclipse-cyclonedds/cyclonedds`` with optional dependencies enabled. npm selects
 one native companion for the Node.js process architecture. Each companion
 includes the Node-API addon, core and IDL libraries, compiler and generator.
 All packages must have the same version. Both package kinds ship the binding
@@ -52,7 +52,7 @@ Replace the companion filename for other targets.
 .. code-block:: console
 
    $ shasum -a 256 -c SHA256SUMS
-   $ npm install ./cyclonedds-11.1.0.tgz ./eclipse-cyclonedds-darwin-arm64-11.1.0.tgz
+   $ npm install ./eclipse-cyclonedds-cyclonedds-11.1.0.tgz ./eclipse-cyclonedds-darwin-arm64-11.1.0.tgz
 
 The workflow builds on Node.js 22. Its compatibility matrix installs the same
 archives on Node.js 20, 22 and 24. To repeat the isolated compiler, runtime

@@ -10,7 +10,7 @@ import { platformKey, platformPackageName, validateNativePackage } from '../dist
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const platforms = JSON.parse(readFileSync(new URL('../npm/platforms.json', import.meta.url)));
 test('main package pins every supported native package to the shared version', () => {
-  assert.equal(pkg.name, 'cyclonedds');
+  assert.equal(pkg.name, '@eclipse-cyclonedds/cyclonedds');
   assert.deepEqual(pkg.optionalDependencies, Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version])));
   assert.equal(pkg.dependencies, undefined);
   for (const key of Object.keys(platforms)) {

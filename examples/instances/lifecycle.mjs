@@ -1,4 +1,4 @@
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { ReadingType } from './generated/Reading.mjs';
 
 const participant = new DomainParticipant();
