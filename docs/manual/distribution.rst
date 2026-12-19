@@ -130,11 +130,11 @@ release includes the full non-merge history.
 Configure trusted publishing
 -----------------------------
 
-Publication is disabled by default. Before enabling it, confirm ownership
-of the npm scope and the nine package names listed above. Complete any
-initial package registration required by npm. Keep the GitHub repository
-public for provenance. If the project moves, update ``repository.url`` in
-``package.json`` before building the archives.
+Pushing a release tag publishes the packages. Before the first release,
+confirm ownership of the npm scope and the nine package names listed
+above. Complete any initial package registration required by npm. Keep the
+GitHub repository public for provenance. If the project moves, update
+``repository.url`` in ``package.json`` before building the archives.
 
 #. Protect release tags and create a GitHub deployment environment named
    ``npm``. Restrict it to release tags and configure required reviewers.
@@ -143,11 +143,10 @@ public for provenance. If the project moves, update ``repository.url`` in
    owner and repository from ``package.json``, workflow filename
    ``release.yml`` and environment ``npm``. Allow publishing. Check npm's
    validation window before scheduling the first release.
-#. Set the GitHub Actions repository variable ``NPM_PUBLISH`` to ``true``
-   when all nine packages are ready. The publishing job uses GitHub-hosted
-   Linux, Node.js 24 and npm 11.5.1 or later. It requests a short-lived
-   OIDC credential and explicitly enables provenance. No npm token is
-   needed.
+
+The publishing job uses GitHub-hosted Linux, Node.js 24 and npm 11.5.1 or
+later. It requests a short-lived OIDC credential and explicitly enables
+provenance. No npm token is needed.
 
 Publish and recover
 -------------------
