@@ -170,9 +170,7 @@ jobs:
 
   publish:
     needs: candidate
-    if: >-
-      github.event_name == 'push' && github.ref_type == 'tag' &&
-      github.event.repository.private == false && vars.NPM_PUBLISH == 'true'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     environment: npm
     concurrency: npm-release
