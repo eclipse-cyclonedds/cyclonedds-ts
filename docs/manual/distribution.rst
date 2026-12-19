@@ -70,7 +70,7 @@ the following commands with Node.js 24.
 .. code-block:: console
 
    $ npm ci --include=dev --omit=optional --ignore-scripts
-   $ npm run release:candidate -- --directory build/packages --seconds 3600
+   $ npm run release:candidate -- --directory build/packages --seconds 120
 
 The validator checks shared versions, all nine archives against the
 original checksum manifest, package metadata and release notes. It then

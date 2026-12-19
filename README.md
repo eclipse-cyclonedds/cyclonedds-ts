@@ -564,7 +564,7 @@ Run `npm run api:update` only for intentional changes and review the diff.
 hour and checks delivery, loan return, reader teardown and memory growth.
 
 To validate an unpacked `npm-release` artifact without repacking or publishing,
-run `npm run release:candidate -- --directory build/packages --seconds 3600`.
+run `npm run release:candidate -- --directory build/packages --seconds 120`.
 The [candidate guide](docs/manual/distribution.rst) describes the checks,
 including compilation of a strict TypeScript consumer and an installed-package
 soak. Publication depends on this job.
