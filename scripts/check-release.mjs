@@ -1,4 +1,5 @@
 import { archiveName, layout, checkPE } from './platform-files.mjs';
+import { currentTag } from './core-ref.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -41,7 +42,9 @@ for (const filename of archives) {
     const meta = manifest.cyclonedds;
     const target = platforms[meta.platform];
     assert.equal(manifest.name, target.name);
-    assert.equal(meta.coreVersion, pkg.version);
+    // Release tags ship the identical core version; development builds record core master's version.
+    if (currentTag() !== undefined) assert.equal(meta.coreVersion, pkg.version);
+    else assert.match(meta.coreVersion, /^\d+\.\d+\.\d+$/);
     assert.deepEqual(manifest.cpu, [target.cpu]);
     assert.deepEqual(manifest.os, [target.os]);
     assert.equal(manifest.libc, target.libc);

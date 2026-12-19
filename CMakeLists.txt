@@ -1,8 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 include(cmake/Version.cmake)
 project(CycloneDDS-TS VERSION ${DDSTS_VERSION} LANGUAGES C CXX)
-# Development uses core master; tagged releases require the identical core version.
-find_package(CycloneDDS ${PROJECT_VERSION} EXACT REQUIRED)
+# Development builds against core master at any version; release tags require the identical core version.
+if(DDSTS_CORE_REF STREQUAL "master")
+  find_package(CycloneDDS REQUIRED)
+else()
+  find_package(CycloneDDS ${PROJECT_VERSION} EXACT REQUIRED)
+endif()
 option(BUILD_DDSLIB "Build the Node.js DDS runtime" ON)
 option(BUILD_IDLLIB "Build the Cyclone idlc TypeScript generator backend" ON)
 if(NOT BUILD_DDSLIB AND NOT BUILD_IDLLIB)

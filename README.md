@@ -100,7 +100,7 @@ The workflow assembles and tests archives by default. Registry publication requi
 
 ```sh
 # Example for macOS ARM64; substitute the companion for your machine.
-npm install /path/to/eclipse-cyclonedds-darwin-arm64-11.1.0.tgz /path/to/eclipse-cyclonedds-cyclonedds-11.1.0.tgz
+npm install /path/to/eclipse-cyclonedds-darwin-arm64-11.1.1.tgz /path/to/eclipse-cyclonedds-cyclonedds-11.1.1.tgz
 ```
 
 ## Build from source
@@ -109,13 +109,13 @@ Requirements: Node.js 20+, npm, CMake 3.20+, a C99/C++17 compiler, Node.js devel
 
 ### Shared version policy
 
-The core and language wrappers share one numeric version. `package.json` is the version source for this wrapper; CMake reads it directly, and `package-lock.json` must match. This development checkout is version **11.1.0**, matching the current core `master` version.
+The core and language wrappers share one numeric version. `package.json` is the version source for this wrapper; CMake reads it directly, and `package-lock.json` must match. This development checkout is version **11.1.1**; it builds against core `master` whatever version that reports.
 
 - **Development checkout:** build against Cyclone DDS `master`.
 - **Tagged release `X.Y.Z` (or `vX.Y.Z`):** the package version must be `X.Y.Z`, and build against core tag `X.Y.Z`. For example, a wrapper release `11.0.1` uses core `11.0.1`; it has no separate wrapper version number.
 - **Version mismatch:** stop the build. The addon and interoperability peer require the exact shared core version because the native serialization adapter uses internal core APIs.
 
-`scripts/core-ref.mjs` selects the core ref for branch, pull request, and tag builds. The script also detects local release tags at `HEAD`. When preparing a release, update the package version, exact optional platform dependency versions, and lockfile together to the core release version before tagging. Keep development's numeric version aligned when core `master` advances.
+`scripts/core-ref.mjs` selects the core ref for branch, pull request, and tag builds. The script also detects local release tags at `HEAD`. Branch and pull request builds accept any core `master` version. Before tagging a release, set the package version, exact optional platform dependency versions, and lockfile together with `npm run release:version -- X.Y.Z`; the tag build then requires the identical core tag.
 
 For a release source archive without Git metadata, supply the release tag explicitly: use `node scripts/core-ref.mjs --tag 11.0.1` when selecting the core and `-DCYCLONEDDS_TS_RELEASE_TAG=11.0.1` when configuring CMake. The tag must match that archive's package version.
 
@@ -225,7 +225,7 @@ The backend emits `.ts` and `.mjs` mappings. TypeScript files contain types and 
 The installed CMake package exposes the same generic driver integration used by the C++ mapping:
 
 ```cmake
-find_package(CycloneDDS-TS 11.1.0 EXACT REQUIRED)
+find_package(CycloneDDS-TS 11.1.1 EXACT REQUIRED)
 idlts_generate(TARGET message_types
   FILES "${CMAKE_CURRENT_SOURCE_DIR}/HelloWorld.idl"
   OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")

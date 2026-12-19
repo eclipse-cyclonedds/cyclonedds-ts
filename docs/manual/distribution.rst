@@ -52,7 +52,7 @@ Replace the companion filename for other targets.
 .. code-block:: console
 
    $ shasum -a 256 -c SHA256SUMS
-   $ npm install ./eclipse-cyclonedds-cyclonedds-11.1.0.tgz ./eclipse-cyclonedds-darwin-arm64-11.1.0.tgz
+   $ npm install ./eclipse-cyclonedds-cyclonedds-11.1.1.tgz ./eclipse-cyclonedds-darwin-arm64-11.1.1.tgz
 
 The workflow builds on Node.js 22. Its compatibility matrix installs the same
 archives on Node.js 20, 22 and 24. To repeat the isolated compiler, runtime

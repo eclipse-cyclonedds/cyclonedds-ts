@@ -27,12 +27,13 @@ test('platform selection distinguishes CPU architectures and Linux libc', () => 
   }
   assert.throws(() => platformPackageName('win32-ia32'), /Build from source/);
 });
-test('native package and core versions must match the main package', () => {
+test('native package versions must match the main package', () => {
   const key = 'darwin-arm64';
   const metadata = { name: platforms[key].name, version: pkg.version, cyclonedds: { platform: key, coreVersion: pkg.version } };
   assert.doesNotThrow(() => validateNativePackage(metadata, key, pkg.version));
   assert.throws(() => validateNativePackage({ ...metadata, version: '0.0.0' }, key, pkg.version), /version mismatch/);
-  assert.throws(() => validateNativePackage({ ...metadata, cyclonedds: { ...metadata.cyclonedds, coreVersion: '0.0.0' } }, key, pkg.version), /version mismatch/);
+  // Development packages record core master's version, which may differ from the wrapper's.
+  assert.doesNotThrow(() => validateNativePackage({ ...metadata, cyclonedds: { ...metadata.cyclonedds, coreVersion: '0.0.0' } }, key, pkg.version));
   assert.throws(() => validateNativePackage(metadata, 'darwin-x64', pkg.version), /Incorrect/);
 });
 test('missing and incomplete platform packages produce actionable errors', async t => {

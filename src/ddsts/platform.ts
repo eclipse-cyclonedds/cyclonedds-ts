@@ -28,8 +28,8 @@ export function platformPackageName(key = platformKey()): string {
 export function validateNativePackage(pkg: NativePackage, key = platformKey(), expectedVersion = version): void {
   if (pkg.name !== platformPackageName(key) || pkg.cyclonedds?.platform !== key)
     throw new Error(`Incorrect Cyclone DDS platform package for ${key}`);
-  if (pkg.version !== expectedVersion || pkg.cyclonedds.coreVersion !== expectedVersion)
-    throw new Error(`Cyclone DDS version mismatch: expected ${expectedVersion}, received wrapper ${pkg.version} / core ${pkg.cyclonedds.coreVersion}`);
+  if (pkg.version !== expectedVersion)
+    throw new Error(`Cyclone DDS version mismatch: expected ${expectedVersion}, received native package ${pkg.version} (core ${pkg.cyclonedds.coreVersion})`);
   if (pkg.cyclonedds.glibcMinimum) {
     const report = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
     const runtime = report?.header?.glibcVersionRuntime ?? '0.0';
