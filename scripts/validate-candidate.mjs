@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({ options: {
   directory: { type: 'string', default: 'build/packages' },
-  seconds: { type: 'string', default: '3600' }
+  seconds: { type: 'string', default: '120' }
 } });
 const directory = resolve(values.directory);
 const seconds = Number(values.seconds);

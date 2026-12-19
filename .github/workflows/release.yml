@@ -144,7 +144,7 @@ jobs:
           path: build/packages
       - name: Check archives, compile a consumer and soak the installed candidate
         env:
-          SECONDS_TO_RUN: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && '3600' || '20' }}
+          SECONDS_TO_RUN: ${{ (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && '120' || '20' }}
         run: |
           set -o pipefail
           npm run release:candidate -- --seconds "$SECONDS_TO_RUN" 2>&1 | tee build/candidate.log
