@@ -39,7 +39,7 @@ test('version management checks drift and updates manifests, both locks, pins an
   assert.equal(json('docs/manual/variables.json').release, target);
   assert.ok(read('README.md').includes('CycloneDDS-TS ' + target + ' EXACT'));
   assert.ok(read('docs/manual/distribution.rst').includes('cyclonedds-' + target + '.tgz'));
-  assert.ok(read('docs/manual/distribution.rst').includes('cyclonedds-darwin-arm64-' + target + '.tgz'));
+  assert.ok(read('docs/manual/distribution.rst').includes('eclipse-cyclonedds-darwin-arm64-' + target + '.tgz'));
   writeFileSync(join(dir, 'docs/manual/variables.json'), '{}');
   assert.throws(() => run('--check'), /Version drift/);
   assert.equal(read('docs/manual/variables.json'), '{}');
@@ -78,8 +78,8 @@ test('publishing preflights all versions, retries identical releases and stops b
   const files = releaseFiles(dir);
   assert.deepEqual(files.map(f => f.name), names);
   assert.equal(files.at(-1).path, join(dir, 'cyclonedds-' + pkg.version + '.tgz'));
-  assert.equal(files.find(f => f.name === '@cyclonedds/darwin-arm64').path,
-    join(dir, 'cyclonedds-darwin-arm64-' + pkg.version + '.tgz'));
+  assert.equal(files.find(f => f.name === '@eclipse-cyclonedds/darwin-arm64').path,
+    join(dir, 'eclipse-cyclonedds-darwin-arm64-' + pkg.version + '.tgz'));
   const published = [];
   const publish = path => published.push(path);
   const present = dist => ({ versions: { [pkg.version]: { dist } } });

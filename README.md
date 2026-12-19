@@ -77,14 +77,14 @@ You can also run `npx idlts Hello.idl -o generated` followed by `node hello.mjs`
 
 | Platform | Native package |
 |---|---|
-| macOS ARM64 | `@cyclonedds/darwin-arm64` |
-| macOS x64 | `@cyclonedds/darwin-x64` |
-| Linux ARM64, glibc | `@cyclonedds/linux-arm64-gnu` |
-| Linux x64, glibc | `@cyclonedds/linux-x64-gnu` |
-| Linux ARM64, musl | `@cyclonedds/linux-arm64-musl` |
-| Linux x64, musl | `@cyclonedds/linux-x64-musl` |
-| Windows ARM64 | `@cyclonedds/win32-arm64` |
-| Windows x64 | `@cyclonedds/win32-x64` |
+| macOS ARM64 | `@eclipse-cyclonedds/darwin-arm64` |
+| macOS x64 | `@eclipse-cyclonedds/darwin-x64` |
+| Linux ARM64, glibc | `@eclipse-cyclonedds/linux-arm64-gnu` |
+| Linux x64, glibc | `@eclipse-cyclonedds/linux-x64-gnu` |
+| Linux ARM64, musl | `@eclipse-cyclonedds/linux-arm64-musl` |
+| Linux x64, musl | `@eclipse-cyclonedds/linux-x64-musl` |
+| Windows ARM64 | `@eclipse-cyclonedds/win32-arm64` |
+| Windows x64 | `@eclipse-cyclonedds/win32-x64` |
 
 Each companion includes the Node-API addon, Cyclone DDS core and IDL libraries, the `idlc` executable, and the C TypeScript generator plugin. Shared-library paths are relocated within the package. End users do not need CMake, a C/C++ compiler, or a separate Cyclone DDS installation. No install scripts download binaries or compile source. Build tools remain development dependencies of this repository.
 
@@ -98,7 +98,7 @@ The workflow assembles and tests archives by default. Registry publication requi
 
 ```sh
 # Example for macOS ARM64; substitute the companion for your machine.
-npm install /path/to/cyclonedds-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-11.1.0.tgz
+npm install /path/to/eclipse-cyclonedds-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-11.1.0.tgz
 ```
 
 ## Build from source

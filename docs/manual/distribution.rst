@@ -17,22 +17,22 @@ Node-API C++ headers used in the addon.
    * - Target
      - Companion
    * - macOS ARM64
-     - ``@cyclonedds/darwin-arm64``
+     - ``@eclipse-cyclonedds/darwin-arm64``
    * - macOS x64
-     - ``@cyclonedds/darwin-x64``
+     - ``@eclipse-cyclonedds/darwin-x64``
    * - Linux ARM64 with glibc
-     - ``@cyclonedds/linux-arm64-gnu``
+     - ``@eclipse-cyclonedds/linux-arm64-gnu``
    * - Linux x64 with glibc
-     - ``@cyclonedds/linux-x64-gnu``
+     - ``@eclipse-cyclonedds/linux-x64-gnu``
 
    * - Linux ARM64 with musl
-     - ``@cyclonedds/linux-arm64-musl``
+     - ``@eclipse-cyclonedds/linux-arm64-musl``
    * - Linux x64 with musl
-     - ``@cyclonedds/linux-x64-musl``
+     - ``@eclipse-cyclonedds/linux-x64-musl``
    * - Windows ARM64
-     - ``@cyclonedds/win32-arm64``
+     - ``@eclipse-cyclonedds/win32-arm64``
    * - Windows x64
-     - ``@cyclonedds/win32-x64``
+     - ``@eclipse-cyclonedds/win32-x64``
 
 The macOS deployment target is 13. The glibc builds use Debian Bookworm
 (glibc 2.36). Alpine builds use musl. Use npm 10 or later to select the
@@ -52,7 +52,7 @@ Replace the companion filename for other targets.
 .. code-block:: console
 
    $ shasum -a 256 -c SHA256SUMS
-   $ npm install ./cyclonedds-11.1.0.tgz ./cyclonedds-darwin-arm64-11.1.0.tgz
+   $ npm install ./cyclonedds-11.1.0.tgz ./eclipse-cyclonedds-darwin-arm64-11.1.0.tgz
 
 The workflow builds on Node.js 22. Its compatibility matrix installs the same
 archives on Node.js 20, 22 and 24. To repeat the isolated compiler, runtime

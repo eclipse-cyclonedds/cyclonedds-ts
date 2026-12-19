@@ -72,7 +72,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.target.key }}
-          path: build/packages/cyclonedds-${{ matrix.target.key }}-*.tgz
+          path: build/packages/eclipse-cyclonedds-${{ matrix.target.key }}-*.tgz
           if-no-files-found: error
       - if: matrix.target.key == 'linux-x64-gnu'
         uses: actions/upload-artifact@v4
