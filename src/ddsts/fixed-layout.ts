@@ -1,0 +1,157 @@
+import type { Schema } from './serialization.js';
+
+export interface FixedLayout {
+  alignment: number;
+  size: number;
+  read(view: DataView, offset: number, little: boolean): unknown;
+  write(view: DataView, offset: number, little: boolean, value: unknown, clear: boolean): void;
+}
+
+export class LayoutValueError extends TypeError {
+  path = '';
+}
+
+function invalid(message: string): never { throw new LayoutValueError(message); }
+
+function fieldError(error: unknown, field: string): never {
+  if (error instanceof LayoutValueError) error.path = field + error.path;
+  throw error;
+}
+
+export function aligned(offset: number, alignment: number): number {
+  return Math.ceil(offset / alignment) * alignment;
+}
+
+function zero(view: DataView, start: number, end: number) {
+  for (let offset = start; offset < end; offset++) view.setUint8(offset, 0);
+}
+
+type ReadScalar = (this: DataView, offset: number, little: boolean) => number;
+type WriteScalar = (this: DataView, offset: number, value: number, little: boolean) => void;
+
+function numeric(size: number, read: ReadScalar, write: WriteScalar, validate: (value: number) => void): FixedLayout {
+  return {
+    alignment: Math.min(size, 4), size,
+    read(view, offset, little) { return read.call(view, offset, little); },
+    write(view, offset, little, value) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) invalid('expected finite number');
+      validate(value);
+      write.call(view, offset, value, little);
+    }
+  };
+}
+
+function integer(size: number, read: ReadScalar, write: WriteScalar, min: number, max: number): FixedLayout {
+  return numeric(size, read, write, value => {
+    if (!Number.isInteger(value) || value < min || value > max) invalid('integer out of range');
+  });
+}
+
+const v = DataView.prototype;
+const scalars: Partial<Record<Schema['kind'], FixedLayout>> = {
+  int8: integer(1, v.getInt8, v.setInt8, -128, 127),
+  uint8: integer(1, v.getUint8, v.setUint8, 0, 255),
+  int16: integer(2, v.getInt16, v.setInt16, -32768, 32767),
+  uint16: integer(2, v.getUint16, v.setUint16, 0, 65535),
+  int32: integer(4, v.getInt32, v.setInt32, -2147483648, 2147483647),
+  uint32: integer(4, v.getUint32, v.setUint32, 0, 4294967295),
+  float32: numeric(4, v.getFloat32, v.setFloat32, value => {
+    if (!Number.isFinite(Math.fround(value))) invalid('float32 overflow');
+  }),
+  float64: numeric(8, v.getFloat64, v.setFloat64, () => {})
+};
+
+export function fixedSpan(layout: FixedLayout, count: number): number {
+  return count ? aligned(layout.size, layout.alignment) * (count - 1) + layout.size : 0;
+}
+
+export function readFixed(layout: FixedLayout, count: number, view: DataView, offset: number, little: boolean): unknown[] {
+  const values = new Array<unknown>(count);
+  const stride = aligned(layout.size, layout.alignment);
+  for (let i = 0; i < count; i++, offset += stride) values[i] = layout.read(view, offset, little);
+  return values;
+}
+
+export function writeFixed(layout: FixedLayout, count: number, view: DataView, offset: number,
+                           little: boolean, values: readonly unknown[], clear: boolean): void {
+  const stride = aligned(layout.size, layout.alignment);
+  for (let i = 0; i < count; i++, offset += stride) {
+    if (clear && i) zero(view, offset - stride + layout.size, offset);
+    try { layout.write(view, offset, little, values[i], clear); }
+    catch (error) { fieldError(error, '[' + i + ']'); }
+  }
+}
+
+function array(layout: FixedLayout, count: number, multidimensional: boolean): FixedLayout {
+  return {
+    alignment: layout.alignment, size: fixedSpan(layout, count),
+    read(view, offset, little) { return readFixed(layout, count, view, offset, little); },
+    write(view, offset, little, value, clear) {
+      if (!Array.isArray(value) || value.length !== count)
+        invalid(multidimensional ? 'invalid array dimension' : 'invalid collection length');
+      writeFixed(layout, count, view, offset, little, value, clear);
+    }
+  };
+}
+
+function structure(schema: Extract<Schema, { kind: 'struct' }>): FixedLayout | undefined {
+  if (!schema.fields.length || (schema.extensibility ?? 'final') !== 'final') return;
+  const members: { name: string; offset: number; padding: number; layout: FixedLayout }[] = [];
+  let size = 0;
+  let alignment = 0;
+  for (const field of schema.fields) {
+    if (field.optional) return;
+    const layout = fixedLayout(field.type);
+    if (!layout) return;
+    alignment ||= layout.alignment;
+    // The first field determines CDR alignment. A later field with greater
+    // alignment would make its offset depend on where this struct starts.
+    if (layout.alignment > alignment) return;
+    const offset = aligned(size, layout.alignment);
+    members.push({ name: field.name, offset, padding: offset - size, layout });
+    size = offset + layout.size;
+  }
+  // Seed the own properties once, including names such as "__proto__".
+  const shape = Object.fromEntries(members.map(({ name }) => [name, undefined]));
+  return {
+    alignment, size,
+    read(view, offset, little) {
+      const result: Record<string, unknown> = { ...shape };
+      for (const member of members) result[member.name] = member.layout.read(view, offset + member.offset, little);
+      return result;
+    },
+    write(view, offset, little, value, clear) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('expected object');
+      const input = value as Record<string, unknown>;
+      for (const member of members) {
+        const start = offset + member.offset;
+        if (clear && member.padding) zero(view, start - member.padding, start);
+        try { member.layout.write(view, start, little, input[member.name], clear); }
+        catch (error) { fieldError(error, '.' + member.name); }
+      }
+    }
+  };
+}
+
+const layouts = new WeakMap<Schema, FixedLayout | null>();
+
+/** Fixed-width XCDR2 values whose offsets are independent of their enclosing layout. */
+export function fixedLayout(schema: Schema): FixedLayout | undefined {
+  const cached = layouts.get(schema);
+  if (cached !== undefined) return cached ?? undefined;
+  let result: FixedLayout | undefined;
+  if (schema.kind === 'struct') result = structure(schema);
+  else if (schema.kind === 'array') {
+    // An array of aggregates adds its own XCDR2 delimiter.
+    let element = scalars[schema.element.kind];
+    // Preserve the codec's optional zero-copy octet views in every context.
+    if (schema.element.kind === 'uint8' && schema.element.octet) element = undefined;
+    if (element && Number.isInteger(schema.length) && schema.length > 0 && schema.length <= 1_000_000) {
+      result = element;
+      const dimensions = schema.dimensions ?? [schema.length];
+      for (let i = dimensions.length - 1; i >= 0; i--) result = array(result, dimensions[i]!, !!schema.dimensions);
+    }
+  } else result = scalars[schema.kind];
+  layouts.set(schema, result ?? null);
+  return result;
+}

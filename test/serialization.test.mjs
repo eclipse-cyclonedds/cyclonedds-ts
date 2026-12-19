@@ -116,3 +116,29 @@ test('serializeInto reuses offset shared memory, clears alignment gaps and bound
     assert.throws(() => support.deserialize(data, { octets: 'invalid' }), /octet/);
   }
 });
+
+test('fixed numeric vectors retain XCDR2 alignment, strides and validation', () => {
+  const vector = struct({ xyz: { kind: 'array', length: 2, element: { kind: 'float64' } },
+    tag: { kind: 'uint8' } });
+  const support = type(struct({ lead: { kind: 'uint8' }, vectors: { kind: 'sequence', element: vector },
+    tail: { kind: 'uint16' } }));
+  const value = { lead: 9, vectors: [{ xyz: [1, -2.5], tag: 7 }, { xyz: [3, 4], tag: 8 }], tail: 0x1234 };
+  const expected = {
+    little: '00070000090000002900000002000000000000000000f03f00000000000004c0070000000000000000000840000000000000104008003412',
+    big: '000600000900000000000029000000023ff0000000000000c004000000000000070000004008000000000000401000000000000008001234'
+  };
+  for (const endianness of ['little', 'big']) {
+    const options = { representation: 'xcdr2', endianness };
+    const encoded = support.serialize(value, options);
+    assert.equal(encoded.toString('hex'), expected[endianness]);
+    const target = Buffer.alloc(encoded.length + 2, 0xff).subarray(1);
+    const length = support.serializeInto(value, target, options);
+    assert.deepEqual(target.subarray(0, length), encoded);
+    assert.deepEqual(support.deserialize(target.subarray(0, length)), value);
+    assert.throws(() => support.deserialize(encoded.subarray(0, encoded.length - 4)));
+    assert.throws(() => support.serialize({ ...value, vectors: [{ xyz: [1, 2], tag: 256 }] }, options),
+      /vectors\[0\]\.tag: integer out of range/);
+  }
+  assert.deepEqual(support.deserialize(support.serialize({ ...value, vectors: [] }, { representation: 'xcdr2' })),
+    { ...value, vectors: [] });
+});

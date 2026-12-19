@@ -103,7 +103,7 @@ test('candidate validation checks the full archive set and never regenerates unt
 });
 
 test('API check rejects type and runtime drift in an installed package', t => {
-  const dir = fixture(t, ['package.json', ...['index', 'history', 'platform', 'serialization', 'bitsets']
+  const dir = fixture(t, ['package.json', ...['index', 'history', 'platform', 'serialization', 'fixed-layout', 'bitsets']
     .flatMap(name => ['js', 'd.ts'].map(ext => 'dist/' + name + '.' + ext)), 'npm/platforms.json']);
   const check = () => execFileSync(process.execPath, ['scripts/check-api.mjs', '--package', dir], { stdio: 'pipe' });
   check();
