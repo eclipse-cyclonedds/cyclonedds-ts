@@ -26,4 +26,10 @@ condition.connect(waitset, 1, true);
 writer.write({ id: 1 });
 // @ts-expect-error A DDS instance handle cannot be a JS number.
 writer.dispose(1);
+{
+  using scoped = new DomainParticipant();
+  using loans = scoped.createTopic('Scoped', MessageType).createReader().takeLoaned();
+  const disposable: Disposable = loans;
+  void disposable;
+}
 participant.close();

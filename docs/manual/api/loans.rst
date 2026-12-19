@@ -76,7 +76,9 @@ This flag describes only the native-to-JavaScript boundary.
 
 Closing the reader leaves outstanding batches valid. Calling ``returnLoan()``
 detaches all batch buffers and any octet views derived from them. Repeated
-calls are safe. The default ``deserialize(data)`` and the ``octets: 'copy'`` mode
+calls are safe. A batch also implements ``Symbol.dispose``, so
+``using batch = reader.takeLoaned()`` returns the loan at the end of the
+scope. The default ``deserialize(data)`` and the ``octets: 'copy'`` mode
 copy octets so decoded values can outlive the batch.
 
 Select a shared memory transport
