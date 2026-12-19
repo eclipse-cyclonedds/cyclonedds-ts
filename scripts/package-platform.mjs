@@ -122,5 +122,5 @@ const metadata = {
   }
 };
 await writeFile(join(output, 'package.json'), JSON.stringify(metadata, null, 2) + '\n');
-await writeFile(join(output, 'README.md'), `# ${platform.name}\n\nNative companion for @cyclonedds/ts ${pkg.version}. Install the main package to select the correct platform automatically.\n\nIncludes the Node-API addon, Cyclone DDS core and IDL libraries, idlc, and the TypeScript backend. Core licensing and notices are in licenses/.\n`);
+await writeFile(join(output, 'README.md'), `# ${platform.name}\n\nNative companion for ${pkg.name} ${pkg.version}. Install the main package to select the correct platform automatically.\n\nIncludes the Node-API addon, Cyclone DDS core and IDL libraries, idlc, and the TypeScript backend. Core licensing and notices are in licenses/.\n`);
 console.log(output);

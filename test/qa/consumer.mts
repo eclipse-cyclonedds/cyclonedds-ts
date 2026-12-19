@@ -1,5 +1,5 @@
 // Compiled against the installed package and the IDL output from its own compiler.
-import { DomainParticipant, type InstanceHandle, type Sample, type StateFilter } from '@cyclonedds/ts';
+import { DomainParticipant, type InstanceHandle, type Sample, type StateFilter } from 'cyclonedds';
 import { MessageType, State, type Message } from './generated/Message.js';
 
 const participant = new DomainParticipant();

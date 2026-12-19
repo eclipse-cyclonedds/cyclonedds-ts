@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { selectCoreRef } from './core-ref.mjs';
+import { archiveName } from './platform-files.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const registry = 'https://registry.npmjs.org/';
@@ -18,7 +19,7 @@ export function checkPublisher(env) {
 
 export function releaseFiles(directory) {
   return [...Object.keys(pkg.optionalDependencies), pkg.name].map(name => {
-    const path = resolve(directory, name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+    const path = resolve(directory, archiveName(name, pkg.version));
     const integrity = 'sha512-' + createHash('sha512').update(readFileSync(path)).digest('base64');
     return { name, path, integrity };
   });

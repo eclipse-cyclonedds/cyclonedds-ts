@@ -3,7 +3,7 @@ Distribution
 
 .. index:: npm, platform packages
 
-Install ``@cyclonedds/ts`` with optional dependencies enabled. npm selects
+Install ``cyclonedds`` with optional dependencies enabled. npm selects
 one native companion for the Node.js process architecture. Each companion
 includes the Node-API addon, core and IDL libraries, compiler and generator.
 All packages must have the same version. Both package kinds ship the binding
@@ -17,22 +17,22 @@ Node-API C++ headers used in the addon.
    * - Target
      - Companion
    * - macOS ARM64
-     - ``@cyclonedds/ts-darwin-arm64``
+     - ``@cyclonedds/darwin-arm64``
    * - macOS x64
-     - ``@cyclonedds/ts-darwin-x64``
+     - ``@cyclonedds/darwin-x64``
    * - Linux ARM64 with glibc
-     - ``@cyclonedds/ts-linux-arm64-gnu``
+     - ``@cyclonedds/linux-arm64-gnu``
    * - Linux x64 with glibc
-     - ``@cyclonedds/ts-linux-x64-gnu``
+     - ``@cyclonedds/linux-x64-gnu``
 
    * - Linux ARM64 with musl
-     - ``@cyclonedds/ts-linux-arm64-musl``
+     - ``@cyclonedds/linux-arm64-musl``
    * - Linux x64 with musl
-     - ``@cyclonedds/ts-linux-x64-musl``
+     - ``@cyclonedds/linux-x64-musl``
    * - Windows ARM64
-     - ``@cyclonedds/ts-win32-arm64``
+     - ``@cyclonedds/win32-arm64``
    * - Windows x64
-     - ``@cyclonedds/ts-win32-x64``
+     - ``@cyclonedds/win32-x64``
 
 The macOS deployment target is 13. The glibc builds use Debian Bookworm
 (glibc 2.36). Alpine builds use musl. Use npm 10 or later to select the
@@ -52,7 +52,7 @@ Replace the companion filename for other targets.
 .. code-block:: console
 
    $ shasum -a 256 -c SHA256SUMS
-   $ npm install ./cyclonedds-ts-11.1.0.tgz ./cyclonedds-ts-darwin-arm64-11.1.0.tgz
+   $ npm install ./cyclonedds-11.1.0.tgz ./cyclonedds-darwin-arm64-11.1.0.tgz
 
 The workflow builds on Node.js 22. Its compatibility matrix installs the same
 archives on Node.js 20, 22 and 24. To repeat the isolated compiler, runtime

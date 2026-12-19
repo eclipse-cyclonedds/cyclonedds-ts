@@ -1,3 +1,7 @@
+export function archiveName(name, version) {
+  return name.replace(/^@/, '').replace('/', '-') + '-' + version + '.tgz';
+}
+
 // Windows resolves the addon's dependent DLLs relative to the loaded module.
 // Keep the compiler and plugin in that same directory for direct idlc use.
 export function layout(os) {

@@ -1,4 +1,4 @@
-import { layout, checkPE } from './platform-files.mjs';
+import { archiveName, layout, checkPE } from './platform-files.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -13,7 +13,7 @@ const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url
 const platforms = JSON.parse(await readFile(new URL('../npm/platforms.json', import.meta.url)));
 const pins = Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version]));
 assert.deepEqual(pkg.optionalDependencies, pins);
-const archives = [pkg.name, ...Object.keys(pins)].map(name => name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+const archives = [pkg.name, ...Object.keys(pins)].map(name => archiveName(name, pkg.version));
 assert.deepEqual((await readdir(directory)).filter(f => f.endsWith('.tgz')).sort(), archives.sort(), 'Unexpected release archive set');
 
 const sumsPath = join(directory, 'SHA256SUMS');
@@ -31,7 +31,7 @@ for (const filename of archives) {
   assert.equal(manifest.version, pkg.version);
   assert.deepEqual(manifest.repository, pkg.repository);
   assert.ok([pkg.name, ...Object.keys(pins)].includes(manifest.name));
-  assert.equal(filename, manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
+  assert.equal(filename, archiveName(manifest.name, pkg.version));
   const required = ['LICENSE', 'NOTICE.md'];
   if (manifest.name === pkg.name) {
     assert.deepEqual(manifest.optionalDependencies, pins);

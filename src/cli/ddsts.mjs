@@ -105,7 +105,7 @@ try {
     if (!report.ok) process.exitCode = 1;
     if (args.values.json) console.log(JSON.stringify(report));
     else {
-      console.log(`@cyclonedds/ts ${version} | Node ${report.node} | ${report.platform} | CYCLONEDDS_URI ${report.configured ? 'set' : 'unset'}`);
+      console.log(`cyclonedds ${version} | Node ${report.node} | ${report.platform} | CYCLONEDDS_URI ${report.configured ? 'set' : 'unset'}`);
       for (const { name, ok, error, path, idlc, backend } of report.checks)
         console.log(`${ok ? 'OK' : 'FAIL'} ${name}  ${error ?? path ?? (idlc + ' + ' + backend)}`);
       if (!report.ok) console.error('Check optional dependencies and native path overrides, or rebuild from source.');

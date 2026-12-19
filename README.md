@@ -3,64 +3,85 @@
 [![Website](https://img.shields.io/badge/web-cyclonedds.io-blue)](https://cyclonedds.io)
 [![Community](https://img.shields.io/badge/discord-join%20community-5865f2)](https://discord.gg/BkRYQPpZVV)
 
-A native TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
+The official TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
 
-> **Experimental:** This binding is under active development and is being prepared for upstream Eclipse review.
+## Quick Start
 
-An initial implementation of a TypeScript language mapping for Cyclone DDS. It includes a C `idlts` backend for Cyclone's `idlc` compiler, a TypeScript XCDR1/XCDR2 serializer/deserializer, and a Node-API addon connected directly to Cyclone DDS's C core.
-
-The application data path is:
-
-```text
-IDL → Cyclone idlc frontend → C idlts backend → typed objects + serialization schema
-                    ↓
-TypeScript object → TypeScript CDR codec → Buffer
-                    ↓
-Node-API → Cyclone DDS sertype / serdata → Cyclone DDS C core → RTPS
-```
-
-Reception reverses that path. The addon uses `dds_create_topic_sertype` for unkeyed topics and builds a native Cyclone DDS descriptor for keyed topics. Both paths use `dds_writecdr` and `dds_takecdr`. Serialization belongs to this language binding. It does not use the C++ wrapper, `idlc`-generated C structs, or JSON as the wire format. The native glue is written in C and C++, links only against `CycloneDDS::ddsc`, and never calls JavaScript from a DDS thread.
-
-## Repository layout
-
-The generator/runtime separation follows [cyclonedds-cxx](https://github.com/eclipse-cyclonedds/cyclonedds-cxx):
-
-```text
-src/
-  ddsts/                 TypeScript DDS API, CDR codec, and platform loader
-  ddsnode/               Native Node.js addon, built with CMake
-    src/                 Node-API bridge and Cyclone serialization adapter (C/C++)
-  idlts/                 C backend loaded by Cyclone idlc (-l ts)
-    src/                 AST-to-TypeScript/JavaScript generation in C
-    cli.mjs              npm launcher for idlc
-    Generate.cmake       idlts_generate() build helper
-examples/helloworld/      IDL, publisher, subscriber
-examples/electron/        Electron desktop chat, preload bridge, and Node.js peer
-test/                    Generator, wire-format, and native integration tests
-  interop/               Independent C peer for interoperability verification
-```
-
-## Install
-
-The npm distribution uses one public entry package with platform-specific native companions. Once the release packages have been published, install and generate types with:
+Install the package from your project directory once it is published:
 
 ```sh
-npm install @cyclonedds/ts
-npx idlts MyTypes.idl -o generated
+npm install cyclonedds
 ```
 
-`@cyclonedds/ts` contains the JavaScript API, TypeScript declarations, CDR codec, and compiler launcher. npm selects a companion package for the installation machine:
+npm installs the matching native runtime and IDL compiler automatically. For a release candidate, use the [local package archives](#platform-packages). See the [TypeScript manual](docs/manual/index.rst) for more examples.
+
+## Example
+
+Save this as `Hello.idl`:
+
+```idl
+module Demo {
+  @final struct Message {
+    long id;
+    string text;
+  };
+};
+```
+
+Add these entries to `scripts` in your `package.json`:
+
+```json
+{
+  "scripts": {
+    "prestart": "idlts Hello.idl -o generated",
+    "start": "node hello.mjs"
+  }
+}
+```
+
+Add `/generated/` to your `.gitignore` and commit the IDL file and application code.
+
+Save this as `hello.mjs` to send and receive a DDS sample in one process:
+
+```js
+import { DomainParticipant } from 'cyclonedds';
+import { Demo_MessageType } from './generated/Hello.mjs';
+
+const participant = new DomainParticipant(0);
+try {
+  const topic = participant.createTopic('Hello', Demo_MessageType);
+  const reader = topic.createReader({ reliability: 'reliable' });
+  const writer = topic.createWriter({ reliability: 'reliable' });
+
+  writer.write({ id: 1, text: 'Hello from TypeScript!' });
+  const sample = reader.takeOne();
+  if (!sample) throw new Error('No DDS sample received');
+  console.log(`${sample.id}: ${sample.text}`);
+} finally {
+  participant.close();
+}
+```
+
+```sh
+npm start
+```
+
+npm runs `prestart` first to generate the mappings, then starts the app. It prints `1: Hello from TypeScript!`. The `.mjs` mapping runs directly in Node.js. In a TypeScript project, you can run generation from `prebuild` and compile the generated `.ts` mapping alongside your application.
+
+## Platform packages
+
+`cyclonedds` contains the JavaScript API, TypeScript declarations, CDR codec, and compiler launcher. npm selects a companion package for the installation machine:
 
 | Platform | Native package |
 |---|---|
-| macOS ARM64 | `@cyclonedds/ts-darwin-arm64` |
-| macOS x64 | `@cyclonedds/ts-darwin-x64` |
-| Linux ARM64, glibc | `@cyclonedds/ts-linux-arm64-gnu` |
-| Linux x64, glibc | `@cyclonedds/ts-linux-x64-gnu` |
-| Linux ARM64, musl | `@cyclonedds/ts-linux-arm64-musl` |
-| Linux x64, musl | `@cyclonedds/ts-linux-x64-musl` |
-| Windows ARM64 | `@cyclonedds/ts-win32-arm64` |
-| Windows x64 | `@cyclonedds/ts-win32-x64` |
+| macOS ARM64 | `@cyclonedds/darwin-arm64` |
+| macOS x64 | `@cyclonedds/darwin-x64` |
+| Linux ARM64, glibc | `@cyclonedds/linux-arm64-gnu` |
+| Linux x64, glibc | `@cyclonedds/linux-x64-gnu` |
+| Linux ARM64, musl | `@cyclonedds/linux-arm64-musl` |
+| Linux x64, musl | `@cyclonedds/linux-x64-musl` |
+| Windows ARM64 | `@cyclonedds/win32-arm64` |
+| Windows x64 | `@cyclonedds/win32-x64` |
 
 Each companion includes the Node-API addon, Cyclone DDS core and IDL libraries, the `idlc` executable, and the C TypeScript generator plugin. Shared-library paths are relocated within the package. End users do not need CMake, a C/C++ compiler, or a separate Cyclone DDS installation. No install scripts download binaries or compile source. Build tools remain development dependencies of this repository.
 
@@ -74,7 +95,7 @@ The workflow assembles and tests archives by default. Registry publication requi
 
 ```sh
 # Example for macOS ARM64; substitute the companion for your machine.
-npm install /path/to/cyclonedds-ts-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-ts-11.1.0.tgz
+npm install /path/to/cyclonedds-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-11.1.0.tgz
 ```
 
 ## Build from source
@@ -130,7 +151,7 @@ The default addon location is `build/ddsts.node`. Set `CYCLONEDDS_TS_NATIVE` to 
 
 ## Diagnostics and examples
 
-In an application with `@cyclonedds/ts` installed, check the native addon
+In an application with `cyclonedds` installed, check the native addon
 and compiler, validate an IDL file without keeping generated files, or
 list discovered endpoints while your application runs.
 
@@ -189,7 +210,7 @@ The npm executable `idlts` is a convenience launcher for this same native compil
 ```sh
 node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated
 # Equivalent native import override:
-idlc -l ts -f ts-runtime=@cyclonedds/ts -o generated HelloWorld.idl
+idlc -l ts -f ts-runtime=cyclonedds -o generated HelloWorld.idl
 ```
 
 Set `CYCLONEDDS_IDLC` and `CYCLONEDDS_IDLTS_BACKEND` to explicit executable/library paths when needed, or set `CYCLONEDDS_IDLTS_CONFIG` to the configuration JSON from a custom build directory. Multi-configuration generators place it at `build/<configuration>/idlts-config.json`. The launcher's `--runtime <module>` translates to `idlc -f ts-runtime=<module>`.
@@ -212,7 +233,7 @@ Supply the installation prefixes of both the core and this wrapper in `CMAKE_PRE
 Use the main npm package or the local package archives described above. A local source checkout can also be linked after building it, for example `npm install /absolute/path/to/cyc-ts`.
 
 ```ts
-import { DomainParticipant } from '@cyclonedds/ts';
+import { DomainParticipant } from 'cyclonedds';
 import { HelloWorld_MsgType } from './generated/HelloWorld.js';
 
 const participant = new DomainParticipant(0);
@@ -397,7 +418,7 @@ Mark one or more fields with `@key`. Each distinct combination of key values ide
 Generate the mapping with `npx idlts Reading.idl -o generated`. Keyed topics require a Cyclone DDS build with type library support. The addon builds a dynamic type from the generated schema so the DDS core can extract keys, calculate key hashes and send lifecycle messages.
 
 ```ts
-import { DomainParticipant } from '@cyclonedds/ts';
+import { DomainParticipant } from 'cyclonedds';
 import { ReadingType } from './generated/Reading.js';
 
 const participant = new DomainParticipant();
@@ -618,6 +639,41 @@ By default the workflow produces `npm-release` with nine archives,
 packages. A matching tag push then publishes the verified native companions
 before the main package using GitHub OIDC and npm provenance. The final job
 creates a GitHub Release with notes, archives and checksums.
+
+## Architecture
+
+The binding includes a C `idlts` backend for Cyclone's `idlc` compiler, a TypeScript XCDR1/XCDR2 serializer/deserializer, and a Node-API addon connected directly to Cyclone DDS's C core.
+
+The application data path is:
+
+```text
+IDL → Cyclone idlc frontend → C idlts backend → typed objects + serialization schema
+                    ↓
+TypeScript object → TypeScript CDR codec → Buffer
+                    ↓
+Node-API → Cyclone DDS sertype / serdata → Cyclone DDS C core → RTPS
+```
+
+Reception reverses that path. The addon uses `dds_create_topic_sertype` for unkeyed topics and builds a native Cyclone DDS descriptor for keyed topics. Both paths use `dds_writecdr` and `dds_takecdr`. Serialization belongs to this language binding. It does not use the C++ wrapper, `idlc`-generated C structs, or JSON as the wire format. The native glue is written in C and C++, links only against `CycloneDDS::ddsc`, and never calls JavaScript from a DDS thread.
+
+## Repository layout
+
+The generator/runtime separation follows [cyclonedds-cxx](https://github.com/eclipse-cyclonedds/cyclonedds-cxx):
+
+```text
+src/
+  ddsts/                 TypeScript DDS API, CDR codec, and platform loader
+  ddsnode/               Native Node.js addon, built with CMake
+    src/                 Node-API bridge and Cyclone serialization adapter (C/C++)
+  idlts/                 C backend loaded by Cyclone idlc (-l ts)
+    src/                 AST-to-TypeScript/JavaScript generation in C
+    cli.mjs              npm launcher for idlc
+    Generate.cmake       idlts_generate() build helper
+examples/helloworld/      IDL, publisher, subscriber
+examples/electron/        Electron desktop chat, preload bridge, and Node.js peer
+test/                    Generator, wire-format, and native integration tests
+  interop/               Independent C peer for interoperability verification
+```
 
 ## Contributing
 

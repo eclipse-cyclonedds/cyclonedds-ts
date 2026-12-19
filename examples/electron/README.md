@@ -1,6 +1,6 @@
 # Electron + Cyclone DDS
 
-A desktop chat example using the native `@cyclonedds/ts` wrapper. It demonstrates publishing from a renderer, receiving DDS samples in Electron's main process, and displaying them through an isolated preload bridge. A separate Node.js peer uses the same IDL and DDS service.
+A desktop chat example using the native `cyclonedds` wrapper. It demonstrates publishing from a renderer, receiving DDS samples in Electron's main process, and displaying them through an isolated preload bridge. A separate Node.js peer uses the same IDL and DDS service.
 
 ```text
 renderer → preload / IPC → main process → DataWriter → Cyclone DDS
@@ -105,7 +105,7 @@ node scripts/smoke.mjs "$PWD/out/CycloneDDSChat-darwin-arm64/CycloneDDSChat.app/
 
 ## Use a published wrapper in your own app
 
-This repository example links the local checkout because the wrapper has not been published by this work. In an independent application, replace its `file:../..` dependency with the matching published `@cyclonedds/ts` version, or install the main and platform archives described in the root README. Generate the IDL as part of your build, then ship the compiled mapping and matching native companion with the application.
+This repository example links the local checkout because the wrapper has not been published by this work. In an independent application, replace its `file:../..` dependency with the matching published `cyclonedds` version, or install the main and platform archives described in the root README. Generate the IDL as part of your build, then ship the compiled mapping and matching native companion with the application.
 
 The binding uses Node-API version 8. Verify your selected Electron release and architecture with the smoke test. A generic `electron-rebuild` step does not invoke this repository's custom CMake build. If an Electron-specific rebuild is needed for another configuration, use its matching Node development headers in `NODE_INCLUDE_DIR` when building the addon and reassemble the native companion.
 
