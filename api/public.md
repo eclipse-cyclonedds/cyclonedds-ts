@@ -62,8 +62,12 @@ export interface TypeSupport<T, K extends Partial<T> = Partial<T>> {
     serializeInto?(value: T, destination: Uint8Array, options?: SerializationOptions): number;
     deserialize(data: Uint8Array, options?: DeserializationOptions): T;
 }
+export type TypedVectorSample<T, F extends PropertyKey> = {
+    [P in keyof T]: P extends F ? Float64Array | Extract<T[P], undefined> : T[P];
+};
 export interface GeneratedTypeSupport<T, K extends Partial<T> = Partial<T>> extends TypeSupport<T, K> {
     serializeInto(value: T, destination: Uint8Array, options?: SerializationOptions): number;
+    withTypedVectors<F extends Extract<keyof T, string>>(...fields: F[]): GeneratedTypeSupport<TypedVectorSample<T, F>, TypedVectorSample<K, F> & Partial<TypedVectorSample<T, F>>>;
 }
 export type InstanceHandle = bigint;
 export interface IncompatibleQosStatus {
@@ -382,6 +386,7 @@ export interface XTypesMetadata {
 }
 export interface DeserializationOptions {
     octets?: 'array' | 'copy' | 'view';
+    vectorBuffers?: Readonly<Record<string, Float64Array>>;
 }
 export interface SerializationOptions {
     representation?: DataRepresentation;

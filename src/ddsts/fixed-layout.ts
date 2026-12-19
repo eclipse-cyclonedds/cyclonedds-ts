@@ -188,3 +188,59 @@ export function fixedLayout(schema: Schema): FixedLayout | undefined {
   layouts.set(schema, result ?? null);
   return result;
 }
+
+export interface PackedLayout {
+  readonly row: FixedLayout;
+  readonly columns: number;
+  read(view: DataView, start: number, little: boolean, values: Float64Array, rows: number): void;
+  write(view: DataView, start: number, little: boolean, values: Float64Array, rows: number): void;
+}
+
+/** Flatten fixed numeric declarations into scalar offsets in IDL field order. */
+export function packedLayout(schema: Schema): PackedLayout | undefined {
+  const row = fixedLayout(schema);
+  if (!row) return;
+  const lanes: { offset: number; scalar: FixedLayout }[] = [];
+  function collect(node: Schema, start: number): void {
+    if (node.kind === 'struct') {
+      let offset = start;
+      for (const field of node.fields) {
+        const layout = fixedLayout(field.type)!;
+        offset = aligned(offset, layout.alignment);
+        collect(field.type, offset);
+        offset += layout.size;
+      }
+    } else if (node.kind === 'array') {
+      const scalar = fixedLayout(node.element)!;
+      for (let i = 0; i < node.length; i++) collect(node.element, start + i * scalar.size);
+    } else {
+      if (lanes.length === 1_000_000) throw new RangeError('Typed vector layout exceeds one million components');
+      lanes.push({ offset: start, scalar: fixedLayout(node)! });
+    }
+  }
+  collect(schema, 0);
+  const columns = lanes.length;
+  const stride = aligned(row.size, row.alignment);
+  return {
+    row, columns,
+    read(view, start, little, values, rows) {
+      // Keep each inner loop on a single scalar reader, even for mixed-width rows.
+      for (let column = 0; column < columns; column++) {
+        const { scalar, offset } = lanes[column]!;
+        let field = start + offset;
+        for (let i = 0, index = column; i < rows; i++, field += stride, index += columns)
+          values[index] = scalar.read(view, field, little) as number;
+      }
+    },
+    write(view, start, little, values, rows) {
+      for (let column = 0; column < columns; column++) {
+        const { scalar, offset } = lanes[column]!;
+        let field = start + offset;
+        for (let i = 0, index = column; i < rows; i++, field += stride, index += columns) {
+          try { scalar.write(view, field, little, values[index], false); }
+          catch (error) { fieldError(error, '[' + i + '][' + column + ']'); }
+        }
+      }
+    }
+  };
+}

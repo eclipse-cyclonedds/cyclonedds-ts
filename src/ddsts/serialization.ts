@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { fixedLayout, fixedSpan, LayoutValueError, readFixed, writeFixed } from './fixed-layout.js';
-import type { GeneratedTypeSupport as TypeSupport } from './index.js';
+import { fixedLayout, fixedSpan, LayoutValueError, packedLayout, readFixed, writeFixed, type PackedLayout } from './fixed-layout.js';
+import type { GeneratedTypeSupport as TypeSupport, TypedVectorSample } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
@@ -10,6 +10,8 @@ export interface XTypesMetadata { readonly typeInformation: string; readonly typ
 export interface DeserializationOptions {
   /** Plain arrays by default. 'copy' returns owned octets; 'view' borrows the input. */
   octets?: 'array' | 'copy' | 'view';
+  /** Optional reusable storage for selected fields on a typed vector mapping. */
+  vectorBuffers?: Readonly<Record<string, Float64Array>>;
 }
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
 export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly external?: boolean; readonly mustUnderstand?: boolean }
@@ -37,6 +39,10 @@ const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const MAX_SIZE = 16 * 1024 * 1024;
 const widths: Record<string, number> = { boolean: 1, wchar: 2, int8: 1, uint8: 1, int16: 2, uint16: 2,
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
+type VectorCollection = Extract<Schema, { kind: 'sequence' | 'array' }>;
+type VectorField = { name: string; schema: VectorCollection; layout: PackedLayout };
+type VectorFields = ReadonlyMap<string, VectorField>;
+
 class Stream {
   offset = 4;
   recursion = 0;
@@ -47,7 +53,9 @@ class Stream {
     return this.numeric ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
   }
   constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean,
-              readonly fixed = false, readonly octets: DeserializationOptions['octets'] = 'array') {
+              readonly fixed = false, readonly octets: DeserializationOptions['octets'] = 'array',
+              readonly vectorBuffers?: DeserializationOptions['vectorBuffers'],
+              readonly vectorInputs?: ReadonlyMap<string, unknown>) {
     this.limit = reading ? data.length : MAX_SIZE;
   }
   reserve(size: number, alignment = 1): number {
@@ -184,22 +192,22 @@ function readMember(c: Stream) {
   else { const p = c.offset, n = c.u32(); c.offset = p; size = 4 + n * (lc === 5 ? 1 : lc === 6 ? 4 : 8); }
   return { id, mustUnderstand: !!(header >>> 31), memberEnd: c.offset + size };
 }
-function readValue(c: Stream, type: Schema, end: number, path: string, mutable: boolean) {
+function readValue(c: Stream, type: Schema, end: number, path: string, mutable: boolean, vector?: VectorField) {
   const previous = c.origin;
   if (c.version === 1) c.origin = c.offset;
   try {
     return c.bounded(end, () => {
-      const result = visit(type, c, undefined, path);
+      const result = visit(type, c, undefined, path, vector);
       if (c.version === 1 && mutable && c.offset !== end) c.reserve(0, 4);
       if (c.offset !== end) fail(path, 'invalid member length');
       return result;
     });
   } finally { c.origin = previous; }
 }
-function optional(f: Field, id: number, c: Stream, value: unknown, path: string): unknown {
+function optional(f: Field, id: number, c: Stream, value: unknown, path: string, vector?: VectorField): unknown {
   if (c.version === 2) {
     const present = visit({ kind: 'boolean' }, c, value !== undefined, path);
-    return present ? visit(f.type, c, value, path) : undefined;
+    return present ? visit(f.type, c, value, path, vector) : undefined;
   }
   if (!c.reading) {
     writeParameter(c, id, !!f.mustUnderstand, false, () => {
@@ -212,8 +220,8 @@ function optional(f: Field, id: number, c: Stream, value: unknown, path: string)
   if (header.memberEnd === c.offset) return undefined;
   return readValue(c, f.type, header.memberEnd, path, false);
 }
-function writeMutable(c: Stream, id: number, mustUnderstand: boolean, type: Schema, value: unknown, path: string) {
-  const body = () => visit(type, c, value, path);
+function writeMutable(c: Stream, id: number, mustUnderstand: boolean, type: Schema, value: unknown, path: string, vector?: VectorField) {
+  const body = () => visit(type, c, value, path, vector);
   if (c.version === 1) writeParameter(c, id, mustUnderstand, true, body);
   else {
     // LC=4 is valid for every supported field, including nested aggregates.
@@ -254,27 +262,35 @@ function union(s: Extract<Schema, { kind: 'union' }>, c: Stream, value: unknown,
   return result;
 }
 
-function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unknown, path: string): unknown {
+function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unknown, path: string, vectors?: VectorFields): unknown {
   if (!c.reading && (!value || typeof value !== 'object' || Array.isArray(value))) fail(path, 'expected object');
   const ext = s.extensibility ?? 'final';
+  const memberInput = (name: string) => c.reading ? undefined :
+    vectors?.has(name) && c.vectorInputs ? c.vectorInputs.get(name) : (value as Record<string, unknown>)[name];
+  const missing = (field: Field) => {
+    const vector = vectors?.get(field.name);
+    if (!vector) return defaults(field.type);
+    return new Float64Array(vector.schema.kind === 'array' ? vector.schema.length * vector.layout.columns : 0);
+  };
   const members = (end: number) => {
     const out: Record<string, unknown> = {};
     if (ext !== 'mutable') {
       for (const [index, f] of s.fields.entries()) {
-        const input = c.reading ? undefined : (value as Record<string, unknown>)[f.name];
+        const input = memberInput(f.name);
         const name = path + '.' + f.name;
         if (c.reading && ext === 'appendable' && c.offset === end) {
-          if (!f.optional) set(out, f.name, defaults(f.type));
+          if (!f.optional) set(out, f.name, missing(f));
           continue;
         }
-        const v = f.optional ? optional(f, f.id ?? index, c, input, name) : visit(f.type, c, input, name);
+        const vector = vectors?.get(f.name);
+        const v = f.optional ? optional(f, f.id ?? index, c, input, name, vector) : visit(f.type, c, input, name, vector);
         if (c.reading && v !== undefined) set(out, f.name, v);
       }
     } else if (!c.reading) {
       for (const [index, f] of s.fields.entries()) {
-        const input = (value as Record<string, unknown>)[f.name];
+        const input = memberInput(f.name);
         if (f.optional && input === undefined) continue;
-        writeMutable(c, f.id ?? index, !!(f.mustUnderstand || f.key), f.type, input, path + '.' + f.name);
+        writeMutable(c, f.id ?? index, !!(f.mustUnderstand || f.key), f.type, input, path + '.' + f.name, vectors?.get(f.name));
       }
       if (c.version === 1) endParameters(c);
     } else {
@@ -286,7 +302,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
         const { id, mustUnderstand, memberEnd } = member;
         if (seen.has(id)) fail(path, `duplicate mutable member ID ${id}`); seen.add(id);
         const field = fields.get(id);
-        if (field) set(out, field.name, readValue(c, field.type, memberEnd, path + '.' + field.name, true));
+        if (field) set(out, field.name, readValue(c, field.type, memberEnd, path + '.' + field.name, true, vectors?.get(field.name)));
         else {
           if (mustUnderstand) fail(path, `unknown must_understand member ${id}`);
           c.reserve(memberEnd - c.offset);
@@ -295,7 +311,7 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
       for (const f of s.fields) if (!Object.hasOwn(out, f.name)) {
         if (f.optional) continue;
         if (f.mustUnderstand || f.key) fail(path, `missing must_understand member ${f.id ?? s.fields.indexOf(f)}`);
-        set(out, f.name, defaults(f.type));
+        set(out, f.name, missing(f));
       }
     }
     if (c.version === 1 && c.reading && ext === 'appendable') c.offset = end;
@@ -307,7 +323,44 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
 // schema remains finite and can be fingerprinted or cloned for native use.
 const references = new WeakMap<Schema, Schema>();
 const masks = new WeakMap<Schema, bigint>();
-function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
+function visitPacked(field: VectorField, c: Stream, value: Float64Array | undefined, path: string) {
+  const { name, schema, layout } = field;
+  const collection = () => {
+    const rows = c.reading
+      ? (schema.kind === 'sequence' ? c.u32() : schema.length)
+      : value!.length / layout.columns;
+    if (!Number.isInteger(rows) || rows > 1_000_000 ||
+        (schema.kind === 'sequence' && rows > (schema.bound ?? 1_000_000)) ||
+        (schema.kind === 'array' && rows !== schema.length)) fail(path, 'invalid typed vector length');
+    if (!c.reading && schema.kind === 'sequence') c.u32(rows);
+    const length = rows * layout.columns;
+    const span = fixedSpan(layout.row, rows);
+    const start = rows ? c.reserve(span, layout.row.alignment) : c.offset;
+    if (c.reading) {
+      const reusable = c.vectorBuffers && Object.hasOwn(c.vectorBuffers, name) ? c.vectorBuffers[name] : undefined;
+      const result = reusable && reusable.length >= length && reusable.buffer !== c.data.buffer
+        ? (reusable.length === length ? reusable : reusable.subarray(0, length))
+        : new Float64Array(length);
+      if (rows) layout.read(c.view, start, c.little, result, rows);
+      return result;
+    }
+    if (rows) {
+      // Reused output may contain stale inter-member or inter-row padding.
+      if (c.fixed) c.data.fill(0, start, start + span);
+      try { layout.write(c.view, start, c.little, value!, rows); }
+      catch (error) {
+        if (error instanceof LayoutValueError) fail(path + error.path, error.message);
+        throw error;
+      }
+    }
+    return value;
+  };
+  return widths[schema.element.kind] ? collection() : delimited(c, collection);
+}
+
+function visit(s: Schema, c: Stream, value: unknown, path: string, vector?: VectorField, rootVectors?: VectorFields): unknown {
+  if (vector && (c.reading || value instanceof Float64Array))
+    return visitPacked(vector, c, value as Float64Array | undefined, path);
   if (s.kind === 'ref') {
     if (c.recursion >= 64) fail(path, 'recursive sample exceeds 64 levels');
     c.recursion++;
@@ -330,7 +383,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
     const raw = visit({ kind }, c, c.reading ? undefined : image(value as number), path);
     return literals.find(n => image(n) === raw) ?? fail(path, 'invalid enum value');
   }
-  if (c.version === 2 && (s.kind === 'struct' || s.kind === 'array')) {
+  if (!rootVectors && c.version === 2 && (s.kind === 'struct' || s.kind === 'array')) {
     const layout = fixedLayout(s);
     if (layout) {
       const start = c.reserve(layout.size, layout.alignment);
@@ -343,7 +396,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
       return value;
     }
   }
-  if (s.kind === 'struct') return structure(s, c, value, path);
+  if (s.kind === 'struct') return structure(s, c, value, path, rootVectors);
   if (s.kind === 'wchar') {
     const unit = visit({ kind: 'uint16' }, c, value, path) as number;
     if (unit >= 0xd800 && unit <= 0xdfff) fail(path, 'invalid wchar surrogate');
@@ -575,10 +628,16 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
   if (metadata && ![metadata.typeInformation, metadata.typeMapping].every(hex =>
     typeof hex === 'string' && hex.length > 0 && hex.length % 2 === 0 && !/[^0-9a-f]/i.test(hex)))
     throw new TypeError('Invalid XTypes metadata');
-  const allowed = Object.freeze(representations(schema));
+  return makeSupport(typeName, schema, metadata, typeof identity === 'string' ? identity : undefined);
+}
+
+function makeSupport<T>(typeName: string, schema: Schema, metadata?: XTypesMetadata, identity?: string,
+                        vectors?: VectorFields): TypeSupport<T> {
+  const allowed = Object.freeze(representations(schema).filter(r => !vectors || r === 'xcdr2'));
+  if (!allowed.length) throw new TypeError('Typed vectors require XCDR2 support');
   const defaultRepresentation = allowed.includes('xcdr2') && prefersXcdr2(schema) ? 'xcdr2' : allowed[0]!;
   const extensibility = schema.kind === 'struct' || schema.kind === 'union' ? schema.extensibility ?? 'final' : 'final';
-  const fingerprint = typeof identity === 'string' ? identity :
+  const fingerprint = identity ??
     createHash('sha256').update(JSON.stringify([typeName, schema])).digest('hex');
   const keyed = schema.kind === 'union' ? !!schema.key : schema.kind === 'struct' && schema.fields.some(field => field.key);
   // Reuse a bounded size hint, never a buffer retained by the application.
@@ -588,14 +647,40 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
     if (!allowed.includes(representation)) throw new TypeError(`Unsupported representation ${representation} for ${typeName}`);
     if (options.endianness !== undefined && !['little', 'big'].includes(options.endianness)) throw new TypeError('Invalid endianness');
     const little = options.endianness !== 'big';
-    const stream = new Stream(target ?? Buffer.alloc(capacity), false, representation === 'xcdr1' ? 1 : 2, little, !!target);
+    let vectorInputs: Map<string, unknown> | undefined;
+    if (vectors && target && value && typeof value === 'object') {
+      vectorInputs = new Map();
+      for (const name of vectors.keys()) {
+        const input = (value as Record<string, unknown>)[name];
+        if (input instanceof Float64Array && input.buffer === target.buffer)
+          throw new TypeError('Typed vectors and the CDR destination require separate storage');
+        vectorInputs.set(name, input);
+      }
+    }
+    const stream = new Stream(target ?? Buffer.alloc(capacity), false, representation === 'xcdr1' ? 1 : 2,
+      little, !!target, undefined, undefined, vectorInputs);
     if (target) target.fill(0, 0, 4);
     stream.data[1] = encoding(schema, representation) + (little ? 1 : 0);
-    visit(schema, stream, value, typeName);
+    visit(schema, stream, value, typeName, undefined, vectors);
     return stream;
   }
   return Object.freeze({ typeName, fingerprint, keyed, ...(metadata && { xtypes: metadata }),
     getKeyedSchema: () => keyed ? structuredClone(schema) : undefined,
+    withTypedVectors<F extends Extract<keyof T, string>>(...fields: F[]) {
+      if (schema.kind !== 'struct' || !fields.length) throw new TypeError('Select at least one typed vector struct field');
+      const selected = new Map(vectors);
+      for (const name of fields) {
+        const entry = schema.fields.find(field => field.name === name);
+        const collection = entry?.type;
+        if (!collection || (collection.kind !== 'array' && collection.kind !== 'sequence') ||
+            (collection.element.kind === 'uint8' && collection.element.octet))
+          fail(name, 'expected a numeric vector collection');
+        const layout = packedLayout(collection.element);
+        if (!layout) fail(name, 'collection elements require a fixed numeric XCDR2 layout');
+        selected.set(name, { name, schema: collection, layout });
+      }
+      return makeSupport<TypedVectorSample<T, F>>(typeName, schema, metadata, fingerprint, selected);
+    },
     // Use a full sample with default payload for the native DDS key operations.
     // Cyclone extracts the key and handles representation-specific key ordering.
     serializeInstance(value: Partial<T>, representation: DataRepresentation): Buffer {
@@ -635,11 +720,24 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       if (data[2] !== 0 || (data[3]! & ~3) !== 0) throw new TypeError('Unsupported CDR encapsulation options');
       // Only borrow the input during this synchronous call. Decoded values own their data.
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1, false, options?.octets);
+      const buffers = options?.vectorBuffers;
+      if (buffers) {
+        const used: Float64Array[] = [];
+        for (const [name, buffer] of Object.entries(buffers)) {
+          if (!vectors?.has(name) || !(buffer instanceof Float64Array)) fail(name, 'invalid typed vector receive buffer');
+          if (used.some(other => other.buffer === buffer.buffer &&
+              other.byteOffset < buffer.byteOffset + buffer.byteLength &&
+              buffer.byteOffset < other.byteOffset + other.byteLength))
+            fail(name, 'typed vector receive buffers overlap');
+          used.push(buffer);
+        }
+      }
+      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1,
+        false, options?.octets, buffers);
       // RTPS encapsulation options can explicitly identify trailing padding.
       stream.limit -= data[3]! & 3;
       if (stream.limit < 4) throw new TypeError('Invalid CDR encapsulation padding');
-      const result = visit(schema, stream, undefined, typeName) as T;
+      const result = visit(schema, stream, undefined, typeName, undefined, vectors) as T;
       if (stream.limit - stream.offset > 3) throw new TypeError('Unexpected trailing CDR data');
       return result;
     }
