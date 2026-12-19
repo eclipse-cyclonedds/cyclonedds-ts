@@ -83,7 +83,11 @@ test('the standard idlc -l ts command loads the TypeScript backend', async () =>
   const separator = process.platform === 'win32' ? ';' : ':';
   const env = { ...process.env, [variable]: `${dirname(config.backend)}${separator}${process.env[variable] ?? ''}` };
   execFileSync(config.idlc, ['-l', 'ts', '-o', dir, input], { env, stdio: 'pipe' });
-  assert.match(await readFile(join(dir, 'Demo.ts'), 'utf8'), /MsgType/);
+  for (const ext of ['ts', 'mjs']) {
+    const generated = await readFile(join(dir, 'Demo.' + ext), 'utf8');
+    assert.match(generated, /MsgType/);
+    assert.match(generated, /from ["']cyclonedds["']/);
+  }
 }));
 test('npm launcher delegates IDL generation and options to Cyclone idlc', async () => fixture(async dir => {
   execFileSync(process.execPath, ['src/idlts/cli.mjs', 'examples/helloworld/HelloWorld.idl', '-o', dir, '--runtime', runtime], { stdio: 'pipe' });

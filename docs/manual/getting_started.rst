@@ -11,7 +11,7 @@ install the main package with optional dependencies enabled.
 .. code-block:: console
 
    $ npm init -y
-   $ npm install @cyclonedds/ts
+   $ npm install cyclonedds
 
 Define a topic type
 -------------------
@@ -41,7 +41,7 @@ before writing a volatile sample.
 
 .. code-block:: javascript
 
-   import { DomainParticipant } from '@cyclonedds/ts';
+   import { DomainParticipant } from 'cyclonedds';
    import { Demo_HelloType } from './generated/Hello.mjs';
    import { setTimeout as sleep } from 'node:timers/promises';
 

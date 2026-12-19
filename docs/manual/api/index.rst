@@ -1,7 +1,7 @@
 API reference
 =============
 
-Import runtime classes and types from ``@cyclonedds/ts``. The package
+Import runtime classes and types from ``cyclonedds``. The package
 includes declarations in ``dist/index.d.ts``. Create topics and endpoints
 through their parent objects.
 
@@ -22,7 +22,7 @@ API stability review
 --------------------
 
 The binding is experimental. The supported import is the package root
-``@cyclonedds/ts``. Use ``new DomainParticipant()`` and its factories.
+``cyclonedds``. Use ``new DomainParticipant()`` and its factories.
 Native handles, direct construction of child entities, protected members
 and imports from ``dist`` are implementation details. Use ``WaitSet.attach``
 and ``detach`` to manage conditions. The internal ``Condition.connect``

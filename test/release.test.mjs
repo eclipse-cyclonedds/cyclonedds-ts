@@ -5,6 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { checkPublisher, publishAll, releaseFiles } from '../scripts/publish.mjs';
+import { archiveName } from '../scripts/platform-files.mjs';
 
 const pkg = JSON.parse(readFileSync('package.json'));
 function fixture(t, paths = []) {
@@ -37,7 +38,8 @@ test('version management checks drift and updates manifests, both locks, pins an
   }
   assert.equal(json('docs/manual/variables.json').release, target);
   assert.ok(read('README.md').includes('CycloneDDS-TS ' + target + ' EXACT'));
-  assert.ok(read('docs/manual/distribution.rst').includes('ts-' + target + '.tgz'));
+  assert.ok(read('docs/manual/distribution.rst').includes('cyclonedds-' + target + '.tgz'));
+  assert.ok(read('docs/manual/distribution.rst').includes('cyclonedds-darwin-arm64-' + target + '.tgz'));
   writeFileSync(join(dir, 'docs/manual/variables.json'), '{}');
   assert.throws(() => run('--check'), /Version drift/);
   assert.equal(read('docs/manual/variables.json'), '{}');
@@ -72,9 +74,12 @@ test('OIDC publishing requires the package repository and a matching pushed rele
 test('publishing preflights all versions, retries identical releases and stops before main on failure', async t => {
   const dir = fixture(t);
   const names = [...Object.keys(pkg.optionalDependencies), pkg.name];
-  for (const name of names) writeFileSync(join(dir, name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz'), name);
+  for (const name of names) writeFileSync(join(dir, archiveName(name, pkg.version)), name);
   const files = releaseFiles(dir);
   assert.deepEqual(files.map(f => f.name), names);
+  assert.equal(files.at(-1).path, join(dir, 'cyclonedds-' + pkg.version + '.tgz'));
+  assert.equal(files.find(f => f.name === '@cyclonedds/darwin-arm64').path,
+    join(dir, 'cyclonedds-darwin-arm64-' + pkg.version + '.tgz'));
   const published = [];
   const publish = path => published.push(path);
   const present = dist => ({ versions: { [pkg.version]: { dist } } });
@@ -95,7 +100,7 @@ test('candidate validation checks the full archive set and never regenerates unt
     { stdio: 'pipe', env: { ...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: pkg.version } });
   assert.throws(check, /Unexpected release archive set/);
   for (const name of [pkg.name, ...Object.keys(pkg.optionalDependencies)])
-    writeFileSync(join(dir, name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz'), 'changed');
+    writeFileSync(join(dir, archiveName(name, pkg.version)), 'changed');
   const sums = join(dir, 'SHA256SUMS');
   writeFileSync(sums, 'original manifest\n');
   assert.throws(check, /Candidate SHA256SUMS mismatch/);

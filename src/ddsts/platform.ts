@@ -59,7 +59,7 @@ export function installedArtifacts(): Artifacts | undefined {
 export function missingBinaries(): Error {
   const key = platformKey();
   const name = platformPackageName(key);
-  return new Error(`Missing ${name}@${version}. Install @cyclonedds/ts with optional dependencies enabled (avoid --omit=optional), or build from source and configure explicit native paths.`);
+  return new Error(`Missing ${name}@${version}. Install cyclonedds with optional dependencies enabled (avoid --omit=optional), or build from source and configure explicit native paths.`);
 }
 export function resolveNative(): string {
   if (process.env.CYCLONEDDS_TS_NATIVE) return process.env.CYCLONEDDS_TS_NATIVE;

@@ -9,6 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { archiveName } from './platform-files.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = {};
 for (let i = 2; i < process.argv.length; i += 2) {
@@ -38,9 +39,6 @@ const platform = reuse ? { name: definitions[targetKey].name, version: pkg.versi
   : JSON.parse(await readFile(join(platformDir, 'package.json'), 'utf8'));
 if (platform.name !== definitions[targetKey].name || pkg.optionalDependencies[platform.name] !== platform.version)
   throw new Error('Platform package must match the pinned main dependency');
-function filename(manifest) {
-  return manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz';
-}
 if (!reuse) await mkdir(output, { recursive: true });
 const env = { ...process.env };
 for (const key of Object.keys(env)) if (key.startsWith('CYCLONEDDS_') || ['DYLD_LIBRARY_PATH', 'DYLD_FALLBACK_LIBRARY_PATH', 'LD_LIBRARY_PATH'].includes(key)) delete env[key];
@@ -54,7 +52,7 @@ try {
     return join(output, result[0].filename);
   };
   const archive = (manifest, dir) => reuse
-    ? join(reuse, filename(manifest))
+    ? join(reuse, archiveName(manifest.name, manifest.version))
     : pack(dir);
   const platformArchive = archive(platform, platformDir), mainArchive = archive(pkg, root);
   await writeFile(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
@@ -91,7 +89,9 @@ try {
     });
   } finally { await new Promise(resolve => server.close(resolve)); }
   assert.deepEqual(downloads, [`/tar/${targetKey}.tgz`], 'npm must download only the matching optional platform dependency');
-  const installedMain = JSON.parse(await readFile(join(temp, 'node_modules/@cyclonedds/ts/package.json'), 'utf8'));
+  const main = join('node_modules', pkg.name);
+  const installedMain = JSON.parse(await readFile(join(temp, main, 'package.json'), 'utf8'));
+  assert.equal(installedMain.name, pkg.name);
   if (installedMain.dependencies && Object.keys(installedMain.dependencies).length) throw new Error('Main package unexpectedly requires build-time dependencies');
   await writeFile(join(temp, 'Message.idl'), `enum State { Ready, Busy };
     typedef long DeviceId;
@@ -99,18 +99,19 @@ try {
     @mutable struct Message { @key @id(9) DeviceId id; @id(2) Payload payload; @optional @id(3) State prior; };
   `);
   const doctor = JSON.parse(execFileSync(process.execPath,
-    [join('node_modules/@cyclonedds/ts', installedMain.bin.ddsts), 'doctor', '--json'],
+    [join(main, installedMain.bin.ddsts), 'doctor', '--json'],
     { cwd: temp, env, encoding: 'utf8' }));
   assert.equal(doctor.ok, true);
   assert.equal(doctor.version, installedMain.version);
   // This launcher must discover the bundled compiler and backend with no installed core.
-  execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
+  const idlts = join(main, installedMain.bin.idlts);
+  execFileSync(process.execPath, [idlts, 'Message.idl', '-o', 'generated'], { cwd: temp, env, stdio: 'pipe' });
   await writeFile(join(temp, 'Packed.idl'), 'bitset Controls { bitfield<1> active; bitfield<7> level; }; struct Packet { Controls bits; };');
-  execFileSync(process.execPath, ['node_modules/@cyclonedds/ts/src/idlts/cli.mjs', '--lower-bitsets', 'Packed.idl', '-o', 'generated'],
+  execFileSync(process.execPath, [idlts, '--lower-bitsets', 'Packed.idl', '-o', 'generated'],
     { cwd: temp, env, stdio: 'pipe' });
   // The bundled idlc also retains its standard -l ts interface.
   const tools = join(temp, 'node_modules', ...platform.name.split('/'));
-  for (const [directory, files] of [[join(temp, 'node_modules/@cyclonedds/ts'), ['LICENSE', 'NOTICE.md']],
+  for (const [directory, files] of [[join(temp, main), ['LICENSE', 'NOTICE.md']],
     [tools, ['LICENSE', 'NOTICE.md', 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md', 'licenses/node-addon-api-LICENSE.md']]]) {
     for (const file of files) assert.ok((await readFile(join(directory, file))).length, 'Missing package notice ' + file);
   }
@@ -121,7 +122,7 @@ try {
   execFileSync(join(tools, installed.cyclonedds.idlc), ['-l', 'ts', '-o', 'direct', directInput], { cwd: temp, env: process.platform === 'win32' ? env : { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
   await writeFile(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
-import { DomainParticipant } from '@cyclonedds/ts';
+import { DomainParticipant } from 'cyclonedds';
 import { MessageType, State } from './generated/Message.mjs';
 import { Controls, PacketType } from './generated/Packed.mjs';
 const control = { active: true, level: 11 };
@@ -170,7 +171,7 @@ try {
     const run = (args, timeout = 30000) => execFileSync(process.execPath, args, {
       cwd: temp, env, stdio: 'inherit', timeout, killSignal: 'SIGKILL'
     });
-    run([join(root, 'scripts/check-api.mjs'), '--package', 'node_modules/@cyclonedds/ts']);
+    run([join(root, 'scripts/check-api.mjs'), '--package', main]);
     await copyFile(join(root, 'test/qa/consumer.mts'), join(temp, 'consumer.mts'));
     run([join(root, 'node_modules/typescript/bin/tsc'), '--strict', '--noEmit', '--target', 'ES2022',
       '--module', 'NodeNext', '--typeRoots', join(root, 'node_modules/@types'), '--types', 'node', 'consumer.mts']);

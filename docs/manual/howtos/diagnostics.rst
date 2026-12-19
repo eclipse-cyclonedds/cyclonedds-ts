@@ -6,7 +6,7 @@ Diagnose installation and discovery
 Check the installed tools
 -------------------------
 
-From an application with ``@cyclonedds/ts`` installed, run the following
+From an application with ``cyclonedds`` installed, run the following
 commands. In a source checkout, build the binding and replace ``npx ddsts``
 with ``node src/cli/ddsts.mjs``.
 

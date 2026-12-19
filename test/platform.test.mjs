@@ -10,16 +10,20 @@ import { platformKey, platformPackageName, validateNativePackage } from '../dist
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
 const platforms = JSON.parse(readFileSync(new URL('../npm/platforms.json', import.meta.url)));
 test('main package pins every supported native package to the shared version', () => {
+  assert.equal(pkg.name, 'cyclonedds');
   assert.deepEqual(pkg.optionalDependencies, Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version])));
   assert.equal(pkg.dependencies, undefined);
-  for (const key of Object.keys(platforms)) assert.equal(platformPackageName(key), platforms[key].name);
+  for (const key of Object.keys(platforms)) {
+    assert.equal(platformPackageName(key), '@cyclonedds/' + key);
+    assert.equal(platforms[key].name, '@cyclonedds/' + key);
+  }
 });
 test('platform selection distinguishes CPU architectures and Linux libc', () => {
   assert.equal(platformKey('linux', 'arm64', 'gnu'), 'linux-arm64-gnu');
   assert.equal(platformKey('darwin', 'x64'), 'darwin-x64');
   for (const cpu of ['arm64', 'x64']) {
-    assert.equal(platformPackageName(platformKey('linux', cpu, 'musl')), '@cyclonedds/ts-linux-' + cpu + '-musl');
-    assert.equal(platformPackageName(platformKey('win32', cpu)), '@cyclonedds/ts-win32-' + cpu);
+    assert.equal(platformPackageName(platformKey('linux', cpu, 'musl')), '@cyclonedds/linux-' + cpu + '-musl');
+    assert.equal(platformPackageName(platformKey('win32', cpu)), '@cyclonedds/win32-' + cpu);
   }
   assert.throws(() => platformPackageName('win32-ia32'), /Build from source/);
 });

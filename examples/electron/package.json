@@ -20,7 +20,7 @@
     "setup:electron": "install-electron"
   },
   "dependencies": {
-    "@cyclonedds/ts": "file:../.."
+    "cyclonedds": "file:../.."
   },
   "devDependencies": {
     "electron": "45.5.0",

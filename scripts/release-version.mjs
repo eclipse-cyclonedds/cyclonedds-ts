@@ -38,7 +38,7 @@ stageJson('examples/electron/package-lock.json', electron);
 stageJson('docs/manual/variables.json', manual, 4);
 for (const file of ['README.md', 'docs/manual/distribution.rst']) {
   stage(file, read(file)
-    .replace(/(cyclonedds-ts(?:-darwin-arm64)?-)\d+\.\d+\.\d+(?=\.tgz)/g, '$1' + version)
+    .replace(/(cyclonedds(?:-darwin-arm64)?-)\d+\.\d+\.\d+(?=\.tgz)/g, '$1' + version)
     .replace(/(find_package\(CycloneDDS-TS )\d+\.\d+\.\d+/g, '$1' + version)
     .replace(/(This development checkout is version \*\*)\d+\.\d+\.\d+/g, '$1' + version));
 }

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DomainParticipant, type DataWriter } from '@cyclonedds/ts';
+import { DomainParticipant, type DataWriter } from 'cyclonedds';
 import { ElectronChat_MessageType } from './generated/Chat.js';
 import type { Message, Settings, State } from './contracts.js';
 
