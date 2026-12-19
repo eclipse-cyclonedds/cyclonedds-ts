@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Installs only local tarballs, then checks the distribution outside the source tree.
+import { realpathSync } from 'node:fs';
 import { copyFile, mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -116,7 +117,8 @@ try {
   const installed = JSON.parse(await readFile(join(tools, 'package.json'), 'utf8'));
   assert.equal(installed.cyclonedds.platform, targetKey);
   const variable = process.platform === 'darwin' ? 'DYLD_LIBRARY_PATH' : 'LD_LIBRARY_PATH';
-  execFileSync(join(tools, installed.cyclonedds.idlc), ['-l', 'ts', '-o', 'direct', 'Message.idl'], { cwd: temp, env: process.platform === 'win32' ? env : { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
+  const directInput = process.platform === 'win32' ? realpathSync.native(join(temp, 'Message.idl')).replaceAll('\\', '/') : 'Message.idl';
+  execFileSync(join(tools, installed.cyclonedds.idlc), ['-l', 'ts', '-o', 'direct', directInput], { cwd: temp, env: process.platform === 'win32' ? env : { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
   await writeFile(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
 import { DomainParticipant } from '@cyclonedds/ts';

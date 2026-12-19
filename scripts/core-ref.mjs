@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** One numeric version for this wrapper and the core; master is the development source. */
@@ -15,9 +16,9 @@ export function selectCoreRef(version, tag) {
 function localTag(root) {
   try {
     const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (realpathSync(repository) !== realpathSync(root)) return undefined;
+    if (relative(realpathSync.native(repository), realpathSync.native(root))) return undefined;
     const tags = execFileSync('git', ['tag', '--points-at', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-      .trim().split('\n').filter(t => /^v?\d+\.\d+\.\d+$/.test(t));
+      .trim().split(/\r?\n/).filter(t => /^v?\d+\.\d+\.\d+$/.test(t));
     // Conflicting release tags on one commit are ambiguous and must be corrected.
     if (new Set(tags.map(t => t.replace(/^v/, ''))).size > 1) throw new Error('Conflicting release tags on HEAD');
     return tags[0];
@@ -26,7 +27,7 @@ function localTag(root) {
     throw error;
   }
 }
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && !relative(realpathSync.native(process.argv[1]), realpathSync.native(fileURLToPath(import.meta.url)))) {
   try {
     const root = fileURLToPath(new URL('../', import.meta.url));
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));

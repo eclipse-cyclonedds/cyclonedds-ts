@@ -61,7 +61,8 @@ returned byte count to slice the destination.
 ``takeLoaned(max, filter)`` removes up to ``max`` samples (default 32).
 It accepts state filters. Readers with a JavaScript query or content
 filter must use the ordinary read or take methods. Each valid sample has
-a serialized ``Uint8Array``. When ``zeroCopy`` is true, the view refers
+a serialized ``Uint8Array`` that can include up to three bytes of transport
+padding indicated in the CDR header. When ``zeroCopy`` is true, the view refers
 directly to an exclusively owned native frame. Keyed samples and frames
 still shared with other readers or retained by DDS use isolated copies.
 This flag describes only the native-to-JavaScript boundary.

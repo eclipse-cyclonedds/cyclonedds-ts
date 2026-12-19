@@ -1,7 +1,7 @@
 // Explicit compatibility mode for the Cyclone 11.1 frontend, which has no
 // bitset AST. Let idlc handle preprocessing and all other IDL declarations.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 
@@ -81,7 +81,9 @@ export function compileBitsets(idlc, backend, args, inputs) {
   try {
     const path = join(temp, base + '.idl');
     writeFileSync(path, wire);
-    execFileSync(idlc, ['-l', backend, '-x', 'final', ...options, '-o', temp, path], { stdio: 'inherit' });
+    const input = process.platform === 'win32' ? realpathSync.native(path).replaceAll('\\', '/') : path;
+    const outputDir = process.platform === 'win32' ? realpathSync.native(temp) : temp;
+    execFileSync(idlc, ['-l', backend, '-x', 'final', ...options, '-o', outputDir, input], { stdio: 'inherit' });
     const generated = ['ts', 'mjs'].map(ext => {
       const file = base + '.' + ext;
       let code = readFileSync(join(temp, file), 'utf8');

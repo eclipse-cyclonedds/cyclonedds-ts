@@ -5,7 +5,7 @@ import { createTypeSupport, DomainParticipant } from '../dist/index.js';
 import { HelloWorld_MsgType as type } from '../examples/helloworld/generated/HelloWorld.mjs';
 import { Devices_ReadingType } from '../build/xcdr-generated/Xcdr.mjs';
 
-const value = { userID: 42, message: 'loan 🌍', payload: [0, 1, 128, 255] };
+const value = { userID: 42, message: 'loan 🌍', payload: [0, 1, 128, 255, 42] };
 function fixture(t, support = type) {
   const p = new DomainParticipant();
   t.after(() => p.close());
@@ -33,7 +33,10 @@ for (const dataRepresentation of ['xcdr1', 'xcdr2']) {
       assert.equal(zeroCopy, true);
       assert.equal(viaPsmx, false);
       assert.equal(info.validData, true);
-      assert.equal(data.byteLength, size);
+      const padding = (4 - size % 4) % 4;
+      assert.equal(data.byteLength, size + padding);
+      assert.equal(data[3], padding);
+      assert.deepEqual(data.subarray(size), new Uint8Array(padding));
       assert.deepEqual(type.deserialize(data), value);
     }
     const first = batch.samples[0].data;
@@ -114,6 +117,8 @@ test('takeOne reuses receive storage while owned octets survive subsequent takes
   const scratch = Buffer.alloc(512, 0xee);
   const options = { receiveBuffer: scratch, octets: 'copy' };
   const formatted = type.serialize(value);
+  const padding = (4 - formatted.length % 4) % 4;
+  formatted[3] = padding;
   assert.equal(reader.takeOne(undefined, options), undefined);
   writer.write(value);
   assert.throws(() => reader.takeOne(undefined, { ...options, octets: 'view' }), /cannot use receiveBuffer/);
@@ -121,7 +126,8 @@ test('takeOne reuses receive storage while owned octets survive subsequent takes
   assert.ok(first.payload instanceof Uint8Array);
   assert.deepEqual([...first.payload], value.payload);
   assert.deepEqual(scratch.subarray(0, formatted.length), formatted);
-  assert.equal(scratch[formatted.length], 0xee);
+  assert.deepEqual(scratch.subarray(formatted.length, formatted.length + padding), Buffer.alloc(padding));
+  assert.equal(scratch[formatted.length + padding], 0xee);
 
   writer.write({ ...value, payload: [9] });
   assert.deepEqual([...reader.takeOne(undefined, options).payload], [9]);
