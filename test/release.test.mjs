@@ -97,7 +97,7 @@ test('publishing preflights all versions, retries identical releases and stops b
 test('candidate validation checks the full archive set and never regenerates untrusted checksums', t => {
   const dir = fixture(t);
   const check = () => execFileSync(process.execPath, ['scripts/validate-candidate.mjs', '--directory', dir, '--seconds', '1'],
-    { stdio: 'pipe', env: { ...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: pkg.version } });
+    { stdio: 'pipe', env: { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: pkg.version } });
   assert.throws(check, /Unexpected release archive set/);
   for (const name of [pkg.name, ...Object.keys(pkg.optionalDependencies)])
     writeFileSync(join(dir, archiveName(name, pkg.version)), 'changed');

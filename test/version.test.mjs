@@ -27,7 +27,7 @@ test('package lock and CLI follow the same version policy', () => {
   const ref = execFileSync(process.execPath, ['scripts/core-ref.mjs', '--tag', pkg.version], { encoding: 'utf8' }).trim();
   assert.equal(ref, pkg.version);
   assert.throws(() => execFileSync(process.execPath, ['scripts/core-ref.mjs', '--tag', '0.0.0'], { stdio: 'pipe' }));
-  const env = { ...process.env, GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: `v${pkg.version}` };
+  const env = { ...process.env, GITHUB_ACTIONS: 'true', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: `v${pkg.version}` };
   assert.equal(execFileSync(process.execPath, ['scripts/core-ref.mjs'], { env, encoding: 'utf8' }).trim(), pkg.version);
 });
 test('local release checkouts select core tags without CI environment variables', async () => {
@@ -42,12 +42,15 @@ test('local release checkouts select core tags without CI environment variables'
     const git = (...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, stdio: 'pipe', timeout: 10000 });
     git('init');
     git('-c', 'user.name=Version Test', '-c', 'user.email=version@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
-    const env = { ...process.env, GITHUB_REF_TYPE: 'branch' };
-    const ref = () => execFileSync(process.execPath, [join(dir, 'scripts/core-ref.mjs')], { env, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const { GITHUB_ACTIONS, GITHUB_REF_TYPE, GITHUB_REF_NAME, ...local } = process.env;
+    const run = env => execFileSync(process.execPath, [join(dir, 'scripts/core-ref.mjs')], { env, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const ref = () => run(local);
     assert.equal(ref(), 'master');
     git('tag', '11.0.1');
     git('tag', 'fixture');
     assert.equal(ref(), '11.0.1');
+    // A tag pushed while a branch build runs on GitHub Actions must not turn it into a release build.
+    assert.equal(run({ ...local, GITHUB_ACTIONS: 'true', GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'master' }), 'master');
     git('tag', '-d', '11.0.1');
     git('tag', '11.0.0');
     assert.throws(ref, /does not match wrapper version/);

@@ -13,9 +13,15 @@ export function selectCoreRef(version, tag) {
   if (match[1] !== version) throw new Error(`Release tag ${tag} does not match wrapper version ${version}`);
   return version;
 }
-/** The release tag of this build: the pushed CI tag or a numeric tag at HEAD, if any. */
+/**
+ * The release tag of this build: the pushed tag on GitHub Actions, otherwise a numeric tag at HEAD.
+ * Actions runs trust only the triggering ref, so a tag pushed while a branch build runs never turns
+ * that branch build into a release build.
+ */
 export function currentTag(root = fileURLToPath(new URL('../', import.meta.url))) {
-  return process.env.GITHUB_REF_TYPE === 'tag' ? (process.env.GITHUB_REF_NAME ?? '') : localTag(root);
+  if (process.env.GITHUB_ACTIONS === 'true')
+    return process.env.GITHUB_REF_TYPE === 'tag' ? (process.env.GITHUB_REF_NAME ?? '') : undefined;
+  return localTag(root);
 }
 export function localTag(root) {
   try {
