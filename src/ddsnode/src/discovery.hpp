@@ -75,6 +75,20 @@ void endpointIdentity(Napi::Object out, const dds_builtintopic_endpoint_t &peer)
   out.Set("topicName", peer.topic_name);
   out.Set("typeName", peer.type_name);
   out.Set("qos", discoveredQos(out.Env(), peer.qos));
+#ifdef DDS_HAS_TYPELIB
+  const dds_typeinfo_t *info = nullptr;
+  if (dds_builtintopic_get_endpoint_type_info(const_cast<dds_builtintopic_endpoint_t *>(&peer), &info) == DDS_RETCODE_OK && info) {
+    ddsi_typeid_str buffer;
+    if (auto id = ddsi_typeinfo_minimal_typeid(info); id && !ddsi_typeid_is_none(id))
+      out.Set("minimalTypeId", ddsi_make_typeid_str(&buffer, id));
+    if (auto id = ddsi_typeinfo_complete_typeid(info); id && !ddsi_typeid_is_none(id)) {
+      out.Set("completeTypeId", ddsi_make_typeid_str(&buffer, id));
+#ifdef DDS_HAS_TYPE_DISCOVERY
+      dynamic::endpoint(out, info);
+#endif
+    }
+  }
+#endif
 }
 
 dds_entity_t builtinTopic(const std::string &name) {

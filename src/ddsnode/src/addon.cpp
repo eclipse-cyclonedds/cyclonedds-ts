@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <vector>
 #include "keyed.hpp"
+#include "dynamic.hpp"
 #include "notifications.hpp"
 #ifdef DDS_HAS_TYPELIB
 #include <dds/ddsi/ddsi_typelib.h>
@@ -572,6 +573,79 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       return promise;
     });
   }
+#if defined(DDS_HAS_TYPELIB) && defined(DDS_HAS_TYPE_DISCOVERY)
+  class TypeWorker : public Napi::AsyncWorker {
+    Napi::Promise::Deferred deferred;
+    dds_entity_t participant;
+    dds_duration_t timeout;
+    std::vector<uint8_t> bytes;
+    std::unique_ptr<dds_typeinfo_t, decltype(&ddsi_typeinfo_free)> info{nullptr, ddsi_typeinfo_free};
+    std::unique_ptr<dds_topic_descriptor_t, decltype(&dds_delete_topic_descriptor)> descriptor{nullptr, dds_delete_topic_descriptor};
+  public:
+    TypeWorker(Napi::Env env, dds_entity_t handle, uint32_t ms, Napi::Buffer<uint8_t> input)
+      : AsyncWorker(env), deferred(Napi::Promise::Deferred::New(env)), participant(handle),
+        timeout(DDS_MSECS(ms)), bytes(input.Data(), input.Data() + input.Length()) {}
+    Napi::Promise promise() { return deferred.Promise(); }
+    void Execute() override {
+      info.reset(ddsi_typeinfo_deser(bytes.data(), static_cast<uint32_t>(bytes.size())));
+      if (!info || ddsi_typeid_is_none(ddsi_typeinfo_complete_typeid(info.get()))) {
+        SetError("Expected complete XTypes TypeInformation");
+        return;
+      }
+      dds_topic_descriptor_t *resolved = nullptr;
+      const auto rc = dds_create_topic_descriptor(DDS_FIND_SCOPE_GLOBAL, participant, info.get(), timeout, &resolved);
+      if (rc < 0) SetError(std::string("Cannot resolve DDS TypeObject: ") + dds_strretcode(rc));
+      else descriptor.reset(resolved);
+    }
+    void OnOK() override {
+      try {
+        const auto &meta = descriptor->type_mapping;
+        if (!meta.sz || meta.sz > dynamic::maxMetadata || descriptor->type_information.sz > dynamic::maxMetadata)
+          throw std::runtime_error("Dynamic TypeMapping exceeds codec limits");
+        auto map = ddsi_typemap_deser(meta.data, meta.sz);
+        if (!map) throw std::runtime_error("Invalid resolved TypeMapping");
+        auto release = [](ddsi_typemap_t *ptr) { ddsi_typemap_fini(ptr); ddsrt_free(ptr); };
+        std::unique_ptr<ddsi_typemap_t, decltype(release)> owner(map, release);
+        auto reps = Napi::Array::New(Env());
+        uint32_t index = 0;
+        auto allowed = descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION
+          ? descriptor->restrict_data_representation : DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT;
+        if (allowed & DDS_DATA_REPRESENTATION_FLAG_XCDR1) reps.Set(index++, "xcdr1");
+        if (allowed & DDS_DATA_REPRESENTATION_FLAG_XCDR2) reps.Set(index, "xcdr2");
+        dynamic::SchemaBuilder builder(Env(), *reinterpret_cast<const DDS_XTypes_TypeMapping *>(map), reps);
+        const auto root = ddsi_typeinfo_complete_typeid(info.get());
+        auto schema = builder.build(*reinterpret_cast<const DDS_XTypes_TypeIdentifier *>(root));
+        schema.Set("representations", reps);
+        auto result = Napi::Object::New(Env());
+        result.Set("typeName", descriptor->m_typename);
+        result.Set("schema", schema);
+        result.Set("typeInformation", dynamic::hex(descriptor->type_information.data, descriptor->type_information.sz));
+        result.Set("typeMapping", dynamic::hex(meta.data, meta.sz));
+        deferred.Resolve(result);
+      } catch (const std::exception &error) {
+        deferred.Reject(Napi::Error::New(Env(), error.what()).Value());
+      }
+    }
+    void OnError(const Napi::Error &error) override { deferred.Reject(error.Value()); }
+  };
+#endif
+  Napi::Value resolveType(const Napi::CallbackInfo &info) {
+    return guard(info, [&]() -> Napi::Value {
+#if defined(DDS_HAS_TYPELIB) && defined(DDS_HAS_TYPE_DISCOVERY)
+      const auto &participant = get(info[0], Kind::Participant);
+      const auto timeout = integer(info[2], 0, 60000);
+      auto bytes = info[1].As<Napi::Buffer<uint8_t>>();
+      if (!bytes.Length() || bytes.Length() > dynamic::maxMetadata) throw std::invalid_argument("Invalid TypeInformation size");
+      auto worker = std::make_unique<TypeWorker>(info.Env(), participant.handle, timeout, bytes);
+      auto promise = worker->promise();
+      worker->Queue();
+      worker.release();
+      return promise;
+#else
+      throw std::runtime_error("Cyclone DDS was built without type discovery support");
+#endif
+    });
+  }
   static Napi::Object sampleWithInfo(Napi::Env env, const dds_sample_info_t &m, Napi::Value value) {
     auto sample = Napi::Object::New(env);
     auto details = Napi::Object::New(env);
@@ -750,15 +824,6 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
         auto entry = Napi::Object::New(info.Env());
         entry.Set("handle", Napi::BigInt::New(info.Env(), static_cast<uint64_t>(handle)));
         endpointIdentity(entry, *peer);
-#ifdef DDS_HAS_TYPELIB
-        const dds_typeinfo_t *typeInfo = nullptr;
-        check(dds_builtintopic_get_endpoint_type_info(peer.get(), &typeInfo));
-        if (typeInfo) {
-          ddsi_typeid_str buf;
-          if (auto id = ddsi_typeinfo_minimal_typeid(typeInfo)) entry.Set("minimalTypeId", ddsi_make_typeid_str(&buf, id));
-          if (auto id = ddsi_typeinfo_complete_typeid(typeInfo)) entry.Set("completeTypeId", ddsi_make_typeid_str(&buf, id));
-        }
-#endif
         result.Set(index++, entry);
       }
       return result;
@@ -783,7 +848,7 @@ public:
   static Napi::Object init(Napi::Env env, Napi::Object) {
     auto cls = DefineClass(env, "DDSRuntime", {
       InstanceMethod("createGroup", &Runtime::group), InstanceMethod("guid", &Runtime::guid),
-      InstanceMethod("createBuiltinReader", &Runtime::builtin), InstanceMethod("discover", &Runtime::discover),
+      InstanceMethod("createBuiltinReader", &Runtime::builtin), InstanceMethod("resolveType", &Runtime::resolveType), InstanceMethod("discover", &Runtime::discover),
       InstanceMethod("detail", &Runtime::detail),
       InstanceMethod("createParticipant", &Runtime::participant), InstanceMethod("createTopic", &Runtime::topic),
       InstanceMethod("createWriter", &Runtime::writer), InstanceMethod("createReader", &Runtime::reader),

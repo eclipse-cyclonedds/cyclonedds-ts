@@ -11,6 +11,7 @@ through their parent objects.
    core
    domain
    discovery
+   dynamic
    topic
    pub
    sub

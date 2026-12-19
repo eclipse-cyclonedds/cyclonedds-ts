@@ -2,6 +2,7 @@ import { anyState, LocalHistory, stateMask, type StateFilter } from './history.j
 export type { StateFilter } from './history.js';
 import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
+import { createTypeSupport } from './serialization.js';
 import type { DataRepresentation, DeserializationOptions, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
 export * from './serialization.js';
 export * from './bitsets.js';
@@ -67,6 +68,10 @@ export interface TopicBuiltinTopicData extends ParticipantBuiltinTopicData {
 export interface EndpointBuiltinTopicData extends TopicBuiltinTopicData {
   participantKey: string;
   participantInstanceHandle: InstanceHandle;
+  minimalTypeId?: string;
+  completeTypeId?: string;
+  /** Hex-encoded XCDR2 TypeInformation, available with type discovery. */
+  typeInformation?: string;
 }
 export interface BuiltinTopics {
   DCPSParticipant: ParticipantBuiltinTopicData;
@@ -76,8 +81,12 @@ export interface BuiltinTopics {
 }
 export interface MatchedEndpoint extends EndpointBuiltinTopicData {
   handle: InstanceHandle;
-  minimalTypeId?: string;
-  completeTypeId?: string;
+}
+/** A runtime mapping resolved from the Complete TypeObjects in a DDS domain. */
+export interface DynamicType {
+  readonly typeName: string;
+  readonly schema: Schema;
+  readonly support: GeneratedTypeSupport<unknown>;
 }
 export interface SampleInfo {
   sampleState: 'read' | 'not-read';
@@ -140,6 +149,7 @@ interface Native {
   createGroup(participant: number, publisher: boolean, qos: GroupQos): number;
   guid(entity: number): string;
   detail(entity: number, name: Status): unknown;
+  resolveType(participant: number, information: Buffer, timeoutMs: number): Promise<XTypesMetadata & { typeName: string; schema: Schema }>;
   createBuiltinReader(participant: number, name: keyof BuiltinTopics): number;
   discover<T>(reader: number, max: number, mask: number, take: boolean): Sample<T>[];
   createTopic(participant: number, type: string, name: string, fingerprint: string, representations: number, extensibility: number, schema?: Schema, typeInfo?: Buffer, typeMap?: Buffer, qos?: TopicQos): number;
@@ -438,6 +448,21 @@ export class DomainParticipant extends Entity {
   createSubscriber(qos: GroupQos = {}): Subscriber {
     this.ensureOpen(); checkGroup(qos);
     return new Subscriber(this.native, this.native.createGroup(this.handle, false, qos), this);
+  }
+  /** Resolve the advertised type and its dependencies without blocking the JS thread. */
+  async resolveType(endpoint: Pick<EndpointBuiltinTopicData, 'typeName' | 'typeInformation'>,
+                    timeoutMs = 5000): Promise<DynamicType> {
+    this.ensureOpen();
+    integer(timeoutMs, 0, 60000, 'timeoutMs');
+    const information = endpoint.typeInformation;
+    if (typeof information !== 'string' || !information.length || information.length > 32 * 1024 * 1024 ||
+        information.length % 2 !== 0 || /[^0-9a-f]/i.test(information))
+      throw new TypeError('Expected endpoint with complete XTypes TypeInformation');
+    const resolved = await this.native.resolveType(this.handle, Buffer.from(information, 'hex'), timeoutMs);
+    this.ensureOpen();
+    if (resolved.typeName !== endpoint.typeName) throw new TypeError('Discovered DDS type name mismatch');
+    const { typeName, schema, typeInformation, typeMapping } = resolved;
+    return { typeName, schema, support: createTypeSupport(typeName, schema, { typeInformation, typeMapping }) };
   }
   createBuiltinReader<N extends keyof BuiltinTopics>(name: N): BuiltinReader<BuiltinTopics[N]> {
     this.ensureOpen();

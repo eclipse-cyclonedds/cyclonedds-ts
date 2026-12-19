@@ -132,6 +132,9 @@ export interface TopicBuiltinTopicData extends ParticipantBuiltinTopicData {
 export interface EndpointBuiltinTopicData extends TopicBuiltinTopicData {
     participantKey: string;
     participantInstanceHandle: InstanceHandle;
+    minimalTypeId?: string;
+    completeTypeId?: string;
+    typeInformation?: string;
 }
 export interface BuiltinTopics {
     DCPSParticipant: ParticipantBuiltinTopicData;
@@ -141,8 +144,11 @@ export interface BuiltinTopics {
 }
 export interface MatchedEndpoint extends EndpointBuiltinTopicData {
     handle: InstanceHandle;
-    minimalTypeId?: string;
-    completeTypeId?: string;
+}
+export interface DynamicType {
+    readonly typeName: string;
+    readonly schema: Schema;
+    readonly support: GeneratedTypeSupport<unknown>;
 }
 export interface SampleInfo {
     sampleState: 'read' | 'not-read';
@@ -256,6 +262,7 @@ export declare class DomainParticipant extends Entity {
     get guid(): string;
     createPublisher(qos?: GroupQos): Publisher;
     createSubscriber(qos?: GroupQos): Subscriber;
+    resolveType(endpoint: Pick<EndpointBuiltinTopicData, 'typeName' | 'typeInformation'>, timeoutMs?: number): Promise<DynamicType>;
     createBuiltinReader<N extends keyof BuiltinTopics>(name: N): BuiltinReader<BuiltinTopics[N]>;
     assertLiveliness(): void;
     createTopic<T, K extends Partial<T> = Partial<T>>(name: string, support: TypeSupport<T, K>, qos?: TopicQos): Topic<T, K>;
