@@ -13,7 +13,7 @@ Install the package from your project directory once it is published:
 npm install cyclonedds
 ```
 
-npm installs the matching native runtime and IDL compiler automatically. For a release candidate, use the [local package archives](#platform-packages). See the [TypeScript manual](docs/manual/index.rst) for more examples.
+npm installs the matching native runtime and IDL compiler automatically. See the [TypeScript manual](docs/manual/index.rst) for more examples.
 
 ## Example
 
@@ -67,6 +67,8 @@ npm start
 ```
 
 npm runs `prestart` first to generate the mappings, then starts the app. It prints `1: Hello from TypeScript!`. The `.mjs` mapping runs directly in Node.js. In a TypeScript project, you can run generation from `prebuild` and compile the generated `.ts` mapping alongside your application.
+
+You can also run `npx idlts Hello.idl -o generated` followed by `node hello.mjs` directly.
 
 ## Platform packages
 
