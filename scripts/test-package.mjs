@@ -80,7 +80,7 @@ try {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   const registry = `http://127.0.0.1:${server.address().port}`;
   try {
-    const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--include=optional', '--fetch-retries=0', '--fetch-timeout=10000', '--registry', registry, `--@cyclonedds:registry=${registry}`, '--cache', join(temp, 'install-cache'), mainArchive];
+    const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--include=optional', '--fetch-retries=0', '--fetch-timeout=10000', '--registry', registry, `--@eclipse-cyclonedds:registry=${registry}`, '--cache', join(temp, 'install-cache'), mainArchive];
     await new Promise((resolve, reject) => {
       const child = process.env.npm_execpath ? spawn(process.execPath, [process.env.npm_execpath, ...args], { cwd: temp, env, timeout: 30000 })
         : spawn('npm', args, { cwd: temp, env, timeout: 30000 });

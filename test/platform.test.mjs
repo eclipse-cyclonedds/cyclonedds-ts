@@ -14,16 +14,16 @@ test('main package pins every supported native package to the shared version', (
   assert.deepEqual(pkg.optionalDependencies, Object.fromEntries(Object.values(platforms).map(p => [p.name, pkg.version])));
   assert.equal(pkg.dependencies, undefined);
   for (const key of Object.keys(platforms)) {
-    assert.equal(platformPackageName(key), '@cyclonedds/' + key);
-    assert.equal(platforms[key].name, '@cyclonedds/' + key);
+    assert.equal(platformPackageName(key), '@eclipse-cyclonedds/' + key);
+    assert.equal(platforms[key].name, '@eclipse-cyclonedds/' + key);
   }
 });
 test('platform selection distinguishes CPU architectures and Linux libc', () => {
   assert.equal(platformKey('linux', 'arm64', 'gnu'), 'linux-arm64-gnu');
   assert.equal(platformKey('darwin', 'x64'), 'darwin-x64');
   for (const cpu of ['arm64', 'x64']) {
-    assert.equal(platformPackageName(platformKey('linux', cpu, 'musl')), '@cyclonedds/linux-' + cpu + '-musl');
-    assert.equal(platformPackageName(platformKey('win32', cpu)), '@cyclonedds/win32-' + cpu);
+    assert.equal(platformPackageName(platformKey('linux', cpu, 'musl')), '@eclipse-cyclonedds/linux-' + cpu + '-musl');
+    assert.equal(platformPackageName(platformKey('win32', cpu)), '@eclipse-cyclonedds/win32-' + cpu);
   }
   assert.throws(() => platformPackageName('win32-ia32'), /Build from source/);
 });
