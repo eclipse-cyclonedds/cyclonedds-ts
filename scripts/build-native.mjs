@@ -45,5 +45,12 @@ build(source, core, '-DCMAKE_INSTALL_PREFIX=' + prefix, '-DBUILD_TESTING=OFF', '
   '-DBUILD_DDSPERF=OFF', '-DBUILD_IDLC=ON', '-DINSTALL_IDLC=ON', '-DENABLE_SECURITY=OFF', '-DENABLE_SSL=OFF');
 cmake('--install', core, '--config', 'Release');
 options.push('-DCMAKE_PREFIX_PATH=' + prefix);
+if (process.env.DDSTS_COVERAGE) {
+  // gcov instrumentation for the binding only (GCC/Clang); the core stays an optimized Release build.
+  if (windows) throw Error('DDSTS_COVERAGE requires GCC or Clang');
+  const flags = '-O1 -g -DNDEBUG --coverage';
+  binding.push('-DCMAKE_C_FLAGS_RELEASE=' + flags, '-DCMAKE_CXX_FLAGS_RELEASE=' + flags,
+    '-DCMAKE_SHARED_LINKER_FLAGS=--coverage', '-DCMAKE_MODULE_LINKER_FLAGS=--coverage');
+}
 build('.', out, ...binding, '-DNODE_INCLUDE_DIR=' + headers);
 build('test/interop', join(out, 'interop'));
