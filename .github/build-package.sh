@@ -7,9 +7,16 @@ elif [ "$(uname -s)" = Linux ]; then
   apt-get install -y --no-install-recommends cmake patchelf
 fi
 npm ci --include=dev --omit=optional
+suffix=$(node -p 'process.platform === "win32" ? ".exe" : ""')
+if [ "$suffix" = .exe ]; then
+  # Windows uses 16-bit wchar_t. Terminate short bounded strings after the copied data.
+  patch="$PWD/.github/patches/core-terminate-bounded-wstrings.patch"
+  if ! git -C build/source apply --reverse --check "$patch" 2>/dev/null; then
+    git -C build/source apply "$patch"
+  fi
+fi
 npm run build:native -- build/source
 npm test
-suffix=$(node -p 'process.platform === "win32" ? ".exe" : ""')
 export DDSTS_C_PEER="./build/interop/ddsts_c_peer$suffix"
 export DDSTS_XCDR_PEER="./build/interop/ddsts_xcdr_peer$suffix"
 # Use local unicast discovery for subprocess tests on runners without multicast.
