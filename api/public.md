@@ -204,7 +204,7 @@ export interface Qos extends ParticipantQos {
     durability?: 'volatile' | 'transient-local';
     historyDepth?: number;
 }
-declare abstract class Entity {
+declare abstract class Entity implements Disposable {
     protected readonly native: Native;
     protected readonly handle: number;
     protected closed: boolean;
@@ -215,6 +215,7 @@ declare abstract class Entity {
     protected detail<T>(name: Status): T;
     protected ensureOpen(): void;
     close(): void;
+    [Symbol.dispose](): void;
 }
 export declare abstract class Condition extends Entity {
     get triggered(): boolean;
@@ -339,11 +340,12 @@ export interface LoanedSample extends Sample<Uint8Array> {
     readonly zeroCopy: boolean;
     readonly viaPsmx: boolean;
 }
-export declare class LoanedSamples {
+export declare class LoanedSamples implements Disposable {
     readonly samples: readonly LoanedSample[];
     constructor(native: Native, loans: NativeLoan[]);
     get returned(): boolean;
     returnLoan(): void;
+    [Symbol.dispose](): void;
 }
 export interface TakeOneOptions extends DeserializationOptions {
     receiveBuffer?: Buffer;

@@ -239,27 +239,23 @@ Use the main npm package or the local package archives described above. A local 
 import { DomainParticipant } from 'cyclonedds';
 import { HelloWorld_MsgType } from './generated/HelloWorld.js';
 
-const participant = new DomainParticipant(0);
-try {
-  const topic = participant.createTopic('HelloWorld', HelloWorld_MsgType);
-  const qos = { reliability: 'reliable', historyDepth: 8 } as const;
-  const reader = topic.createReader(qos);
-  const writer = topic.createWriter(qos);
+using participant = new DomainParticipant(0);
+const topic = participant.createTopic('HelloWorld', HelloWorld_MsgType);
+const qos = { reliability: 'reliable', historyDepth: 8 } as const;
+const reader = topic.createReader(qos);
+const writer = topic.createWriter(qos);
 
-  writer.write({ userID: 1, message: 'Hello from Node.js', payload: [1, 2, 3] });
+writer.write({ userID: 1, message: 'Hello from Node.js', payload: [1, 2, 3] });
 
-  for await (const sample of reader.samples({ signal: AbortSignal.timeout(10_000) })) {
-    console.log(sample.message);
-    break;
-  }
-} finally {
-  participant.close();
+for await (const sample of reader.samples({ signal: AbortSignal.timeout(10_000) })) {
+  console.log(sample.message);
+  break;
 }
 ```
 
 `write()` validates and serializes before entering native code. `take(maxSamples = 32)` returns available valid data immediately. `samples()` uses native DDS notifications by default, supports cancellation and yields between batches. Set `pollIntervalMs` only if you want an additional timer fallback. DDS writes are synchronous and reliable backpressure may block up to the configured native maximum blocking time (100 ms by default for explicit reliable delivery).
 
-Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. Use `try/finally` for deterministic cleanup. See [Endpoint QoS](#endpoint-qos) for the available policies.
+Participants own topics; topics own writers and readers in the TypeScript API. Closing a parent closes its children. Close is idempotent; further operations on closed entities throw. JavaScript has no destructors, so close entities explicitly. Entities and loaned sample batches implement `Symbol.dispose`: a `using` declaration (TypeScript 5.2 or later, or Node.js 24 in plain JavaScript) closes them at the end of the scope, even after an exception. Otherwise use `try/finally`. See [Endpoint QoS](#endpoint-qos) for the available policies.
 
 Run the example in two terminals, starting the subscriber first:
 

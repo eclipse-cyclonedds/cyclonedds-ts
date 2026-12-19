@@ -4,8 +4,22 @@ Entities and quality of service
 .. index:: close, Qos
 
 Call ``close()`` on an entity to release it and all its children. Repeated
-close calls are safe. Other operations on closed entities throw. Close the
-participant in a ``finally`` block, including on cancellation.
+close calls are safe. Other operations on closed entities throw. JavaScript
+has no destructors and garbage collection does not release DDS entities, so
+close the participant explicitly, including on cancellation.
+
+Entities implement ``Symbol.dispose``, which calls ``close()``. A ``using``
+declaration closes the participant when the scope ends, even after an
+exception. TypeScript 5.2 and later compiles it for Node.js 20 and 22.
+Plain JavaScript needs Node.js 24. Otherwise use a ``finally`` block.
+
+.. code-block:: ts
+
+   {
+     using participant = new DomainParticipant(0);
+     const topic = participant.createTopic('Hello', Demo_MessageType);
+     topic.createWriter().write({ id: 1, text: 'scoped' });
+   } // participant.close() runs here
 
 Pass a ``Qos`` object to ``createReader`` or ``createWriter``. Durations
 are whole milliseconds. Omit policies to keep the DDS defaults.

@@ -62,6 +62,8 @@ test('multiple readers never share writable memory and takeOne drains one sample
   const loan = reader.takeLoaned(1);
   assert.equal(loan.samples[0].zeroCopy, false);
   loan.samples[0].data.fill(0);
+  loan[Symbol.dispose]();
+  assert.ok(loan.returned);
   loan.returnLoan();
   assert.deepEqual(other.takeOne(), value);
   assert.equal(other.takeOne(), undefined);

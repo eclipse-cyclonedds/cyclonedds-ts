@@ -295,7 +295,7 @@ function checkQos(qos: Qos, writer = false): void {
     }
   }
 }
-abstract class Entity {
+abstract class Entity implements Disposable {
   protected closed = false;
   protected readonly children = new Set<Entity>();
   constructor(protected readonly native: Native, protected readonly handle: number,
@@ -327,6 +327,8 @@ abstract class Entity {
     this.parent?.children.delete(this);
     this.group?.children.delete(this);
   }
+  /** Same as close(), for `using` declarations. */
+  [Symbol.dispose](): void { this.close(); }
 }
 export abstract class Condition extends Entity {
   private readonly sets = new Set<WaitSet>();
@@ -732,7 +734,7 @@ export interface LoanedSample extends Sample<Uint8Array> {
 }
 
 /** Detached on return. An outstanding batch owns its storage even after reader close. */
-export class LoanedSamples {
+export class LoanedSamples implements Disposable {
   readonly samples: readonly LoanedSample[];
   #buffers: ArrayBuffer[] = [];
   #returned = false;
@@ -751,6 +753,8 @@ export class LoanedSamples {
     this.#buffers.length = 0;
     this.#returned = true;
   }
+  /** Same as returnLoan(), for `using` declarations. */
+  [Symbol.dispose](): void { this.returnLoan(); }
 }
 export interface TakeOneOptions extends DeserializationOptions {
   /** Optional scratch space for serialized CDR. Larger samples use separate storage. */
