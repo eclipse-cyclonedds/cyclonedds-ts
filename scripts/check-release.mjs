@@ -32,7 +32,7 @@ for (const filename of archives) {
   assert.deepEqual(manifest.repository, pkg.repository);
   assert.ok([pkg.name, ...Object.keys(pins)].includes(manifest.name));
   assert.equal(filename, manifest.name.slice(1).replace('/', '-') + '-' + pkg.version + '.tgz');
-  const required = ['LICENSE'];
+  const required = ['LICENSE', 'NOTICE.md'];
   if (manifest.name === pkg.name) {
     assert.deepEqual(manifest.optionalDependencies, pins);
     assert.deepEqual(json('npm/platforms.json'), platforms);
@@ -49,7 +49,7 @@ for (const filename of archives) {
     else assert.equal(meta.glibcMinimum, undefined);
     const paths = layout(target.os);
     for (const key of ['native', 'idlc', 'backend']) assert.equal(meta[key], paths[key]);
-    required.push(meta.native, meta.idlc, meta.backend, 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md');
+    required.push(meta.native, meta.idlc, meta.backend, 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md', 'licenses/node-addon-api-LICENSE.md');
     if (target.os === 'win32') {
       for (const dll of ['ddsc', 'cycloneddsidl', 'cycloneddsidlc']) required.push('bin/' + dll + '.dll');
       for (const file of required.filter(f => f.startsWith('bin/'))) {

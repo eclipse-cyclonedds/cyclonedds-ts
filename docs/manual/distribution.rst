@@ -6,7 +6,10 @@ Distribution
 Install ``@cyclonedds/ts`` with optional dependencies enabled. npm selects
 one native companion for the Node.js process architecture. Each companion
 includes the Node-API addon, core and IDL libraries, compiler and generator.
-All packages must have the same version.
+All packages must have the same version. Both package kinds ship the binding
+license and notice. Native companions also carry the Cyclone DDS license
+and notices from the matching core source and the license for the
+Node-API C++ headers used in the addon.
 
 .. list-table::
    :header-rows: 1

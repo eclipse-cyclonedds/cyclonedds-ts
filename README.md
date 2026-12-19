@@ -3,9 +3,9 @@
 [![Website](https://img.shields.io/badge/web-cyclonedds.io-blue)](https://cyclonedds.io)
 [![Community](https://img.shields.io/badge/discord-join%20community-5865f2)](https://discord.gg/BkRYQPpZVV)
 
-The official native TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
+A native TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
 
-> **Experimental:** This binding is under active development.
+> **Experimental:** This binding is under active development and is being prepared for upstream Eclipse review.
 
 An initial implementation of a TypeScript language mapping for Cyclone DDS. It includes a C `idlts` backend for Cyclone's `idlc` compiler, a TypeScript XCDR1/XCDR2 serializer/deserializer, and a Node-API addon connected directly to Cyclone DDS's C core.
 
@@ -618,6 +618,11 @@ By default the workflow produces `npm-release` with nine archives,
 packages. A matching tag push then publishes the verified native companions
 before the main package using GitHub OIDC and npm provenance. The final job
 creates a GitHub Release with notes, archives and checksums.
+
+## Contributing
+
+See the [contribution guide](CONTRIBUTING.md), [governance and upstream handoff](GOVERNANCE.md)
+and [distribution notices](NOTICE.md).
 
 ## License
 

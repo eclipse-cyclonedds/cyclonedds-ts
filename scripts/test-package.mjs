@@ -109,6 +109,10 @@ try {
     { cwd: temp, env, stdio: 'pipe' });
   // The bundled idlc also retains its standard -l ts interface.
   const tools = join(temp, 'node_modules', ...platform.name.split('/'));
+  for (const [directory, files] of [[join(temp, 'node_modules/@cyclonedds/ts'), ['LICENSE', 'NOTICE.md']],
+    [tools, ['LICENSE', 'NOTICE.md', 'licenses/CycloneDDS-LICENSE', 'licenses/CycloneDDS-NOTICE.md', 'licenses/node-addon-api-LICENSE.md']]]) {
+    for (const file of files) assert.ok((await readFile(join(directory, file))).length, 'Missing package notice ' + file);
+  }
   const installed = JSON.parse(await readFile(join(tools, 'package.json'), 'utf8'));
   assert.equal(installed.cyclonedds.platform, targetKey);
   const variable = process.platform === 'darwin' ? 'DYLD_LIBRARY_PATH' : 'LD_LIBRARY_PATH';
