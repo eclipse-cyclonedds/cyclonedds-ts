@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { fixedLayout, fixedSpan, LayoutValueError, readFixed, writeFixed } from './fixed-layout.js';
 import type { GeneratedTypeSupport as TypeSupport } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
@@ -310,6 +311,19 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
     const raw = visit({ kind }, c, c.reading ? undefined : image(value as number), path);
     return literals.find(n => image(n) === raw) ?? fail(path, 'invalid enum value');
   }
+  if (c.version === 2 && (s.kind === 'struct' || s.kind === 'array')) {
+    const layout = fixedLayout(s);
+    if (layout) {
+      const start = c.reserve(layout.size, layout.alignment);
+      if (c.reading) return layout.read(c.view, start, c.little);
+      try { layout.write(c.view, start, c.little, value, c.fixed); }
+      catch (error) {
+        if (error instanceof LayoutValueError) fail(path + error.path, error.message);
+        throw error;
+      }
+      return value;
+    }
+  }
   if (s.kind === 'struct') return structure(s, c, value, path);
   if (s.kind === 'wchar') {
     const unit = visit({ kind: 'uint16' }, c, value, path) as number;
@@ -403,6 +417,17 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
           const byte = (value as number[])[i]!;
           if (!Number.isInteger(byte) || byte < 0 || byte > 255) fail(`${path}[${i}]`, 'integer out of range');
           c.data[start + i] = byte;
+        }
+        return value;
+      }
+      const layout = c.version === 2 ? fixedLayout(s.element) : undefined;
+      if (layout && n) {
+        const start = c.reserve(fixedSpan(layout, n), layout.alignment);
+        if (c.reading) return readFixed(layout, n, c.view, start, c.little);
+        try { writeFixed(layout, n, c.view, start, c.little, value as unknown[], c.fixed); }
+        catch (error) {
+          if (error instanceof LayoutValueError) fail(path + error.path, error.message);
+          throw error;
         }
         return value;
       }
