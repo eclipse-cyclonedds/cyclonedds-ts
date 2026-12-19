@@ -142,3 +142,25 @@ test('fixed numeric vectors retain XCDR2 alignment, strides and validation', () 
   assert.deepEqual(support.deserialize(support.serialize({ ...value, vectors: [] }, { representation: 'xcdr2' })),
     { ...value, vectors: [] });
 });
+
+test('octet modes preserve arrays and distinguish owned and borrowed storage', () => {
+  const octet = { kind: 'uint8', octet: true };
+  const support = type(struct({
+    bytes: { kind: 'sequence', element: octet },
+    matrix: { kind: 'array', dimensions: [2, 3], length: 6, element: octet }
+  }));
+  const original = { bytes: [9, 8, 7, 6, 5], matrix: [[1, 2, 3], [4, 5, 6]] };
+  for (const representation of ['xcdr1', 'xcdr2']) {
+    const wire = support.serialize(original, { representation });
+    assert.deepEqual(support.deserialize(wire), original);
+    const copied = support.deserialize(wire, { octets: 'copy' });
+    const viewed = support.deserialize(wire, { octets: 'view' });
+    assert.ok(copied.bytes instanceof Uint8Array);
+    assert.ok(copied.matrix[0] instanceof Uint8Array);
+    viewed.matrix[0][0] = 100;
+    wire.fill(0);
+    assert.deepEqual([...copied.bytes], original.bytes);
+    assert.deepEqual(copied.matrix.map(row => [...row]), original.matrix);
+    assert.equal(viewed.matrix[0][0], 0);
+  }
+});

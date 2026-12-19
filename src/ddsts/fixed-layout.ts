@@ -82,10 +82,25 @@ export function writeFixed(layout: FixedLayout, count: number, view: DataView, o
   }
 }
 
+function arrayReader(layout: FixedLayout, count: number): FixedLayout['read'] {
+  const { read, size } = layout;
+  const stride = aligned(size, layout.alignment);
+  // Short fixed vectors are common. Array literals let V8 create packed
+  // arrays directly, and the offsets are invariant across samples.
+  if (count === 2) return (view, offset, little) =>
+    [read(view, offset, little), read(view, offset + stride, little)];
+  if (count === 3) return (view, offset, little) =>
+    [read(view, offset, little), read(view, offset + stride, little), read(view, offset + 2 * stride, little)];
+  if (count === 4) return (view, offset, little) =>
+    [read(view, offset, little), read(view, offset + stride, little),
+      read(view, offset + 2 * stride, little), read(view, offset + 3 * stride, little)];
+  return (view, offset, little) => readFixed(layout, count, view, offset, little);
+}
+
 function array(layout: FixedLayout, count: number, multidimensional: boolean): FixedLayout {
   return {
     alignment: layout.alignment, size: fixedSpan(layout, count),
-    read(view, offset, little) { return readFixed(layout, count, view, offset, little); },
+    read: arrayReader(layout, count),
     write(view, offset, little, value, clear) {
       if (!Array.isArray(value) || value.length !== count)
         invalid(multidimensional ? 'invalid array dimension' : 'invalid collection length');
@@ -94,9 +109,34 @@ function array(layout: FixedLayout, count: number, multidimensional: boolean): F
   };
 }
 
+interface FixedMember { name: string; offset: number; padding: number; layout: FixedLayout }
+
+function structReader(members: readonly FixedMember[]): FixedLayout['read'] {
+  // Seed the own properties once, including names such as "__proto__".
+  const shape: Record<string, unknown> = Object.fromEntries(members.map(({ name }) => [name, undefined]));
+  const [a, b, c] = members;
+  if (members.length === 3 && a && b && c) {
+    const { name: an, offset: ao, layout: al } = a;
+    const { name: bn, offset: bo, layout: bl } = b;
+    const { name: cn, offset: co, layout: cl } = c;
+    return (view, start, little) => {
+      const result = { ...shape };
+      result[an] = al.read(view, start + ao, little);
+      result[bn] = bl.read(view, start + bo, little);
+      result[cn] = cl.read(view, start + co, little);
+      return result;
+    };
+  }
+  return (view, start, little) => {
+    const result = { ...shape };
+    for (const member of members) result[member.name] = member.layout.read(view, start + member.offset, little);
+    return result;
+  };
+}
+
 function structure(schema: Extract<Schema, { kind: 'struct' }>): FixedLayout | undefined {
   if (!schema.fields.length || (schema.extensibility ?? 'final') !== 'final') return;
-  const members: { name: string; offset: number; padding: number; layout: FixedLayout }[] = [];
+  const members: FixedMember[] = [];
   let size = 0;
   let alignment = 0;
   for (const field of schema.fields) {
@@ -111,15 +151,8 @@ function structure(schema: Extract<Schema, { kind: 'struct' }>): FixedLayout | u
     members.push({ name: field.name, offset, padding: offset - size, layout });
     size = offset + layout.size;
   }
-  // Seed the own properties once, including names such as "__proto__".
-  const shape = Object.fromEntries(members.map(({ name }) => [name, undefined]));
   return {
-    alignment, size,
-    read(view, offset, little) {
-      const result: Record<string, unknown> = { ...shape };
-      for (const member of members) result[member.name] = member.layout.read(view, offset + member.offset, little);
-      return result;
-    },
+    alignment, size, read: structReader(members),
     write(view, offset, little, value, clear) {
       if (!value || typeof value !== 'object' || Array.isArray(value)) invalid('expected object');
       const input = value as Record<string, unknown>;

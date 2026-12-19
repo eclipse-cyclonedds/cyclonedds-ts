@@ -7,7 +7,10 @@ export type DataRepresentation = 'xcdr1' | 'xcdr2';
 export type Extensibility = 'final' | 'appendable' | 'mutable';
 /** Hex-encoded XCDR2 metadata provided by Cyclone idlc. */
 export interface XTypesMetadata { readonly typeInformation: string; readonly typeMapping: string }
-export interface DeserializationOptions { octets?: 'array' | 'view' }
+export interface DeserializationOptions {
+  /** Plain arrays by default. 'copy' returns owned octets; 'view' borrows the input. */
+  octets?: 'array' | 'copy' | 'view';
+}
 export interface SerializationOptions { representation?: DataRepresentation; endianness?: 'little' | 'big' }
 export interface Field { readonly name: string; readonly type: Schema; readonly id?: number; readonly key?: boolean; readonly optional?: boolean; readonly external?: boolean; readonly mustUnderstand?: boolean }
 export interface UnionCase {
@@ -44,7 +47,7 @@ class Stream {
     return this.numeric ??= new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
   }
   constructor(public data: Buffer, readonly reading: boolean, readonly version: 1 | 2, readonly little: boolean,
-              readonly fixed = false, readonly viewOctets = false) {
+              readonly fixed = false, readonly octets: DeserializationOptions['octets'] = 'array') {
     this.limit = reading ? data.length : MAX_SIZE;
   }
   reserve(size: number, alignment = 1): number {
@@ -63,6 +66,22 @@ class Stream {
       this.data.copy(grown, 0, 0, this.offset); this.data = grown; this.numeric = undefined;
     }
     this.offset = end; return offset;
+  }
+  readOctets(count: number): number[] | Uint8Array {
+    const offset = this.reserve(count);
+    if (this.octets === 'view') return this.data.subarray(offset, offset + count);
+    if (this.octets === 'copy') return new Uint8Array(this.data.subarray(offset, offset + count));
+    const values = new Array<number>(count);
+    const source = this.data;
+    let i = 0;
+    for (; count <= 4096 && i + 3 < count; i += 4) {
+      values[i] = source[offset + i]!;
+      values[i + 1] = source[offset + i + 1]!;
+      values[i + 2] = source[offset + i + 2]!;
+      values[i + 3] = source[offset + i + 3]!;
+    }
+    for (; i < count; i++) values[i] = source[offset + i]!;
+    return values;
   }
   u16(value?: number): number {
     const p = this.reserve(2, 2);
@@ -379,11 +398,8 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
         const row = (i: number, input: unknown, name: string): unknown => {
           if (i === dims.length) return visit(s.element, c, input, name);
           const n = dims[i]!;
-          if (i === dims.length - 1 && c.reading && c.viewOctets && s.element.kind === 'uint8' && s.element.octet) {
-            const start = c.reserve(n);
-            return c.data.subarray(start, start + n);
-          }
           const bytes = i === dims.length - 1 && s.element.kind === 'uint8' && s.element.octet;
+          if (bytes && c.reading) return c.readOctets(n);
           if (!c.reading && ((!Array.isArray(input) && !(bytes && input instanceof Uint8Array)) || input.length !== n))
             fail(name, 'invalid array dimension');
           const result = c.reading ? new Array<unknown>(n) : undefined;
@@ -402,16 +418,11 @@ function visit(s: Schema, c: Stream, value: unknown, path: string): unknown {
           (s.kind === 'array' && n !== s.length)) fail(path, 'invalid collection length');
       if (!c.reading && s.kind === 'sequence') c.u32(n);
       if (octets) {
+        if (c.reading) return c.readOctets(n);
         const start = c.reserve(n);
-        if (!c.reading && value instanceof Uint8Array) {
+        if (value instanceof Uint8Array) {
           c.data.set(value, start);
           return value;
-        }
-        if (c.reading) {
-          if (c.viewOctets) return c.data.subarray(start, start + n);
-          const bytes = new Array<number>(n);
-          for (let i = 0; i < n; i++) bytes[i] = c.data[start + i]!;
-          return bytes;
         }
         for (let i = 0; i < n; i++) {
           const byte = (value as number[])[i]!;
@@ -614,7 +625,7 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       return encode(value, options, target).offset;
     },
     deserialize(data: Uint8Array, options?: DeserializationOptions): T {
-      if (options?.octets !== undefined && options.octets !== 'array' && options.octets !== 'view')
+      if (options?.octets !== undefined && options.octets !== 'array' && options.octets !== 'copy' && options.octets !== 'view')
         throw new TypeError('Invalid octet decoding mode');
       if (data.byteLength < 4 || data.byteLength > MAX_SIZE || data[0] !== 0)
         throw new TypeError('Invalid CDR encapsulation');
@@ -624,7 +635,7 @@ export function createTypeSupport<T>(typeName: string, identity: string | Schema
       if (data[2] !== 0 || (data[3]! & ~3) !== 0) throw new TypeError('Unsupported CDR encapsulation options');
       // Only borrow the input during this synchronous call. Decoded values own their data.
       const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1, false, options?.octets === 'view');
+      const stream = new Stream(bytes, true, representation === 'xcdr1' ? 1 : 2, (identifier & 1) === 1, false, options?.octets);
       // RTPS encapsulation options can explicitly identify trailing padding.
       stream.limit -= data[3]! & 3;
       if (stream.limit < 4) throw new TypeError('Invalid CDR encapsulation padding');

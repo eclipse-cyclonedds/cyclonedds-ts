@@ -106,3 +106,39 @@ test('writer rejects a loan if a value getter closes its participant', t => {
   const writer = topic.createWriter();
   assert.throws(() => writer.writeLoaned({ ...value, get message() { p.close(); return 'closed'; } }, 128), /closed/);
 });
+
+test('takeOne reuses receive storage while owned octets survive subsequent takes', t => {
+  const { topic } = fixture(t);
+  const writer = topic.createWriter(), reader = topic.createReader();
+  const scratch = Buffer.alloc(512, 0xee);
+  const options = { receiveBuffer: scratch, octets: 'copy' };
+  const formatted = type.serialize(value);
+  assert.equal(reader.takeOne(undefined, options), undefined);
+  writer.write(value);
+  assert.throws(() => reader.takeOne(undefined, { ...options, octets: 'view' }), /cannot use receiveBuffer/);
+  const first = reader.takeOne(undefined, options);
+  assert.ok(first.payload instanceof Uint8Array);
+  assert.deepEqual([...first.payload], value.payload);
+  assert.deepEqual(scratch.subarray(0, formatted.length), formatted);
+  assert.equal(scratch[formatted.length], 0xee);
+
+  writer.write({ ...value, payload: [9] });
+  assert.deepEqual([...reader.takeOne(undefined, options).payload], [9]);
+  assert.deepEqual([...first.payload], value.payload);
+
+  const tiny = Buffer.alloc(1, 0xdd);
+  writer.write(value);
+  assert.deepEqual(reader.takeOne(undefined, { receiveBuffer: tiny }), value);
+  assert.equal(tiny[0], 0xdd);
+});
+
+test('filtered takeOne decodes owned octets after selection', t => {
+  const { topic } = fixture(t);
+  const writer = topic.createWriter();
+  const reader = topic.createContentFilteredTopic('ownedOctets', sample =>
+    Array.isArray(sample.payload) && sample.userID > 0).createReader();
+  writer.write(value);
+  const received = reader.takeOne(undefined, { octets: 'copy' });
+  assert.deepEqual([...received.payload], value.payload);
+  assert.ok(received.payload instanceof Uint8Array);
+});
