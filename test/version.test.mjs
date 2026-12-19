@@ -46,6 +46,7 @@ test('local release checkouts select core tags without CI environment variables'
     const ref = () => execFileSync(process.execPath, [join(dir, 'scripts/core-ref.mjs')], { env, encoding: 'utf8', stdio: 'pipe' }).trim();
     assert.equal(ref(), 'master');
     git('tag', '11.0.1');
+    git('tag', 'fixture');
     assert.equal(ref(), '11.0.1');
     git('tag', '-d', '11.0.1');
     git('tag', '11.0.0');

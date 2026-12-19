@@ -37,6 +37,17 @@ static bool valid(const struct ts_data *d) {
   const uint8_t expected = t->extensibility == 2 ? 10 : t->extensibility == 1 ? 8 : 6;
   return format == expected && (t->base.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR2);
 }
+static bool finish_serialized_data(struct ts_data *d) {
+  if (!valid(d)) return false;
+  if (d->base.kind != SDK_DATA) return true;
+  const uint32_t pad = (4u - d->size % 4u) % 4u;
+  if (d->bytes[3]) return pad == 0 && d->size >= 4u + d->bytes[3];
+  // RTPS transmits whole 4-byte words. Tell the reader where the CDR ends.
+  d->bytes[3] = (unsigned char)pad;
+  memset(d->bytes + d->size, 0, pad);
+  d->size += pad;
+  return true;
+}
 static void data_free(struct ddsi_serdata *d) {
   if (d->loan) dds_loaned_sample_unref(d->loan);
   free(d);
@@ -59,8 +70,7 @@ bool ddsts_commit_size(struct ddsi_serdata *sample, size_t size) {
   struct ts_data *d = (struct ts_data *)sample;
   if (size > d->size || size < 4) return false;
   d->size = (uint32_t)size;
-  memset(d->bytes + size, 0, (4u - size % 4u) % 4u);
-  return valid(d);
+  return finish_serialized_data(d);
 }
 static uint32_t data_size(const struct ddsi_serdata *d) { return ((const struct ts_data *)d)->size; }
 static bool eqkey(const struct ddsi_serdata *a, const struct ddsi_serdata *b) { (void)a; (void)b; return true; }
@@ -72,7 +82,7 @@ static struct ddsi_serdata *from_iov(const struct ddsi_sertype *t, enum ddsi_ser
     size_t count = iov[i].iov_len < size - offset ? iov[i].iov_len : size - offset;
     memcpy(d->bytes + offset, iov[i].iov_base, count); offset += count;
   }
-  if (offset != size || !valid(d)) { free(d); return NULL; }
+  if (offset != size || !finish_serialized_data(d)) { free(d); return NULL; }
   return &d->base;
 }
 static struct ddsi_serdata *from_ser(const struct ddsi_sertype *t, enum ddsi_serdata_kind kind,

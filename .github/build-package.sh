@@ -12,6 +12,8 @@ npm test
 suffix=$(node -p 'process.platform === "win32" ? ".exe" : ""')
 export DDSTS_C_PEER="./build/interop/ddsts_c_peer$suffix"
 export DDSTS_XCDR_PEER="./build/interop/ddsts_xcdr_peer$suffix"
+# Use local unicast discovery for subprocess tests on runners without multicast.
+export CYCLONEDDS_URI='<CycloneDDS><Domain><General><Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces><AllowMulticast>false</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>32</MaxAutoParticipantIndex><Peers><Peer Address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>'
 npm run test:integration
 # Reuse the generated types from test:integration.
 node --expose-gc test/qa/stress.mjs --cycles 10

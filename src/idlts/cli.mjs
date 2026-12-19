@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // npm convenience launcher. Cyclone idlc performs normal IDL parsing and generation.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, parse } from 'node:path';
 import { resolveCompiler } from '../../dist/platform.js';
@@ -42,15 +42,19 @@ try {
   if (check && (inputs.length !== 1 || forwarded.some(arg => /^-[oblEhv]/.test(arg))))
     throw Error('--check requires one input without output, backend, help or preprocessing options');
   const { idlc, backend } = resolveCompiler();
+  // idlc's Windows path normalizer requires long names for existing files.
+  const compilerInputs = process.platform === 'win32'
+    ? inputs.map(file => realpathSync.native(file).replaceAll('\\', '/'))
+    : inputs;
   if (check) {
     temp = mkdtempSync(join(tmpdir(), 'idlts-check-'));
-    forwarded.push('-o', temp);
+    forwarded.push('-o', process.platform === 'win32' ? realpathSync.native(temp) : temp);
   }
   if (bitsets) {
     const { compileBitsets } = await import('./bitsets.mjs');
-    compileBitsets(idlc, backend, forwarded, inputs);
+    compileBitsets(idlc, backend, forwarded, compilerInputs);
   } else {
-    const result = spawnSync(idlc, ['-l', backend, '-x', 'final', ...forwarded, ...inputs], { stdio: 'inherit' });
+    const result = spawnSync(idlc, ['-l', backend, '-x', 'final', ...forwarded, ...compilerInputs], { stdio: 'inherit' });
     if (result.error) throw new Error(`Cannot run Cyclone idlc: ${result.error.message}. Build with CMake or set CYCLONEDDS_IDLC and CYCLONEDDS_IDLTS_BACKEND.`);
     process.exitCode = result.status ?? 1;
   }
