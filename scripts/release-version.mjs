@@ -18,11 +18,18 @@ if (extra.length || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) 
   process.exit(1);
 }
 
-const pins = Object.fromEntries(Object.values(json('npm/platforms.json')).map(p => [p.name, version]));
+const platforms = Object.values(json('npm/platforms.json'));
+const pins = Object.fromEntries(platforms.map(p => [p.name, version]));
 for (const manifest of [pkg, lock.packages[''], electron.packages['../..']]) {
   manifest.version = version;
   manifest.optionalDependencies = pins;
   manifest.bin = pkg.bin;
+}
+// Lock the platform packages without a resolved tarball. npm ci then never asks the registry about
+// them: it works before a version is published and installs only the matching platform afterwards.
+for (const p of platforms) {
+  lock.packages['node_modules/' + p.name] = { version, optional: true, os: [p.os], cpu: [p.cpu],
+    ...(p.libc && { libc: [p.libc] }) };
 }
 lock.version = manual.version = manual.release = version;
 const changes = new Map();
