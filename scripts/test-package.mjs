@@ -129,6 +129,12 @@ try {
     typeConsistency: { kind: 'disallow-coercion', forceTypeValidation: true } });
   const writer = topic.createWriter({ reliability: 'reliable', partitions: ['smoke'] });
   const value = { id: 42, payload: { discriminator: State.Ready, value: 'self-contained npm package' }, prior: State.Busy };
+  const publications = participant.createBuiltinReader('DCPSPublication');
+  const endpoint = publications.take(128).find(peer => peer.key === writer.guid);
+  assert.ok(endpoint?.typeInformation, 'Published endpoint must expose complete TypeInformation');
+  const resolved = await participant.resolveType(endpoint);
+  assert.equal(resolved.schema.kind, 'struct');
+  assert.deepEqual(resolved.support.deserialize(resolved.support.serialize(value)), value);
   const handle = writer.registerInstance({ id: value.id });
   const unread = reader.createReadCondition({ sampleState: 'not-read' });
   const waitset = participant.createWaitSet().attach(unread);

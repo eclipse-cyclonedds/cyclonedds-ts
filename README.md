@@ -514,7 +514,7 @@ The codec supports XCDR1 and XCDR2 for final, appendable and mutable types subje
 
 `wstring<N>` maps to a JavaScript string bounded in UTF-16 code units. `wchar` maps to one numeric non-surrogate code unit. `@external` members use their ordinary values. Legacy `#pragma keylist` supports dotted paths. Wide keys require generated flat final structs with scalar or string fields and XTypes metadata. The generator rejects `wchar` union discriminators because the Cyclone 11.1 frontend loses case label values.
 
-Decoding requires a local mapping. The binding does not construct TypeScript mappings at runtime from remote TypeObjects. Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
+Use a generated mapping or resolve a discovered endpoint at runtime with `participant.resolveType(endpoint)`. The result includes its schema and `TypeSupport` for the CDR codec. See the [runtime type guide](docs/manual/api/dynamic.rst). Interoperability tests use Cyclone DDS C and Python peers. Other DDS vendors remain unverified.
 
 ## Verification
 
