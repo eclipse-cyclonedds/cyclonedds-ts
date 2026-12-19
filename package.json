@@ -5,7 +5,7 @@
   "type": "module",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/trittsv/cyclonedds-ts.git"
+    "url": "git+https://github.com/eclipse-cyclonedds/cyclonedds-ts.git"
   },
   "license": "(EPL-2.0 OR BSD-3-Clause)",
   "engines": {

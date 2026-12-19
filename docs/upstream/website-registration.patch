@@ -4,7 +4,7 @@ index 5a2a063..67b049f 100644
 +++ b/.github/workflows/website.yml
 @@ -57,2 +57,3 @@ jobs:
            git clone https://github.com/eclipse-cyclonedds/cyclonedds-csharp repos/cyclonedds-csharp
-+          git clone https://github.com/trittsv/cyclonedds-ts repos/cyclonedds-ts
++          git clone https://github.com/eclipse-cyclonedds/cyclonedds-ts repos/cyclonedds-ts
            poetry run builder --commit-if-updated --repos ./repos
 diff --git a/config.json b/config.json
 index 055be4a..812dbc1 100644
@@ -17,5 +17,5 @@ index 055be4a..812dbc1 100644
 +            "name": "Eclipse Cyclone DDS: TypeScript API",
 +            "short": "TypeScript",
 +            "language": "typescript",
-+            "repository": "https://github.com/trittsv/cyclonedds-ts"
++            "repository": "https://github.com/eclipse-cyclonedds/cyclonedds-ts"
          }
