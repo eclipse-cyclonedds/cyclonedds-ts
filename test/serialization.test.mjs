@@ -164,3 +164,62 @@ test('octet modes preserve arrays and distinguish owned and borrowed storage', (
     assert.equal(viewed.matrix[0][0], 0);
   }
 });
+
+test('typed vectors preserve mixed-width XCDR2 bytes and reuse caller-owned output', () => {
+  const vector = struct({ xyz: { kind: 'array', element: { kind: 'float64' }, length: 3 },
+    quality: { kind: 'float32' }, category: { kind: 'uint8', octet: true } });
+  const vectors = { kind: 'sequence', element: vector, bound: 2 };
+  const schema = struct({ lead: { kind: 'uint8' }, vectors, tail: { kind: 'uint32' } });
+  const ordinary = type(schema);
+  const packed = ordinary.withTypedVectors('vectors');
+  const data = { lead: 9, vectors: [{ xyz: [1, -2, 3], quality: 0.75, category: 42 },
+    { xyz: [4, 5, 6], quality: 1.25, category: 0 }], tail: 0x1234 };
+  const flat = Float64Array.of(1, -2, 3, 0.75, 42, 4, 5, 6, 1.25, 0);
+  assert.deepEqual(packed.representations, ['xcdr2']);
+  assert.equal(packed.fingerprint, ordinary.fingerprint);
+  for (const endianness of ['little', 'big']) {
+    const options = { representation: 'xcdr2', endianness };
+    const wire = ordinary.serialize(data, options);
+    const scratch = Buffer.alloc(wire.length + 2, 0xff).subarray(1);
+    const packedData = { ...data, vectors: flat };
+    assert.deepEqual(packed.serialize(packedData, options), wire);
+    assert.deepEqual(ordinary.deserialize(wire), data);
+    assert.equal(packed.serializeInto(packedData, scratch, options), wire.length);
+    assert.deepEqual(scratch.subarray(0, wire.length), wire);
+    const oversized = new Float64Array(14);
+    oversized.fill(99);
+    const decoded = packed.deserialize(wire, { vectorBuffers: { vectors: oversized } });
+    assert.equal(decoded.vectors.buffer, oversized.buffer);
+    assert.deepEqual(decoded.vectors, flat);
+    assert.deepEqual([...oversized.subarray(10)], [99, 99, 99, 99]);
+    const tiny = new Float64Array(3);
+    const fallback = packed.deserialize(wire, { vectorBuffers: { vectors: tiny } });
+    assert.notEqual(fallback.vectors.buffer, tiny.buffer);
+    assert.deepEqual(fallback.vectors, flat);
+    assert.throws(() => packed.deserialize(wire.subarray(0, wire.length - 6)));
+  }
+  assert.throws(() => packed.serialize({ ...data, vectors: Float64Array.of(1, 2) }), /invalid typed vector length/);
+  assert.throws(() => packed.serialize({ ...data, vectors: new Float64Array(15) }), /invalid typed vector length/);
+  assert.throws(() => packed.serialize({ ...data, vectors: Float64Array.of(1, 2, 3, 4, 256) }), /integer out of range/);
+  assert.throws(() => packed.serialize({ ...data, vectors: Float64Array.of(NaN, 2, 3, 4, 0) }), /finite/);
+  const overlap = new ArrayBuffer(512);
+  assert.throws(() => packed.serializeInto({ ...data, vectors: new Float64Array(overlap, 0, 5) },
+    new Uint8Array(overlap)), /separate storage/);
+  assert.throws(() => packed.deserialize(ordinary.serialize(data, { representation: 'xcdr1' })), /Unexpected CDR encoding/);
+  assert.throws(() => ordinary.withTypedVectors('tail'), /numeric vector collection/);
+});
+
+test('typed fixed arrays work in mutable member headers and default missing fields', () => {
+  const vectors = { kind: 'array', element: { kind: 'float32' }, dimensions: [2, 2], length: 4 };
+  const ordinary = type({ kind: 'struct', extensibility: 'mutable', fields: [{ name: 'axes', id: 8, type: vectors }] });
+  const packed = ordinary.withTypedVectors('axes');
+  const flat = Float64Array.of(1.25, 2.5, 3.75, 4);
+  const data = packed.serialize({ axes: flat });
+  assert.deepEqual(data, ordinary.serialize({ axes: [[1.25, 2.5], [3.75, 4]] }));
+  const reused = new Float64Array(4);
+  assert.equal(packed.deserialize(data, { vectorBuffers: { axes: reused } }).axes, reused);
+  assert.deepEqual(reused, flat);
+
+  const old = type({ kind: 'struct', extensibility: 'mutable', fields: [{ name: 'other', id: 9, type: { kind: 'uint8' } }] });
+  assert.deepEqual(packed.deserialize(old.serialize({ other: 2 })).axes, new Float64Array(4));
+});

@@ -22,8 +22,15 @@ export interface TypeSupport<T, K extends Partial<T> = Partial<T>> {
   serializeInto?(value: T, destination: Uint8Array, options?: SerializationOptions): number;
   deserialize(data: Uint8Array, options?: DeserializationOptions): T;
 }
+/** Selected collection fields use flat numeric buffers in IDL order. */
+export type TypedVectorSample<T, F extends PropertyKey> = {
+  [P in keyof T]: P extends F ? Float64Array | Extract<T[P], undefined> : T[P];
+};
 export interface GeneratedTypeSupport<T, K extends Partial<T> = Partial<T>> extends TypeSupport<T, K> {
   serializeInto(value: T, destination: Uint8Array, options?: SerializationOptions): number;
+  /** Use flat numeric buffers for selected top-level fixed-layout collections in XCDR2. */
+  withTypedVectors<F extends Extract<keyof T, string>>(...fields: F[]):
+    GeneratedTypeSupport<TypedVectorSample<T, F>, TypedVectorSample<K, F> & Partial<TypedVectorSample<T, F>>>;
 }
 export type InstanceHandle = bigint;
 export interface IncompatibleQosStatus {
@@ -816,10 +823,11 @@ export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
       const bytes = this.native.receive(this.handle, 1, mask, true, false, false, true);
       return bytes && this.type.deserialize(bytes);
     }
-    const { octets, receiveBuffer } = options;
+    const { octets, receiveBuffer, vectorBuffers } = options;
     if (octets !== undefined && octets !== 'array' && octets !== 'copy' && octets !== 'view')
       throw new TypeError('Invalid octet decoding mode');
-    const decode = octets === undefined ? undefined : { octets };
+    const decode = vectorBuffers === undefined ? (octets === undefined ? undefined : { octets })
+      : { ...options, vectorBuffers };
     if (receiveBuffer !== undefined) {
       if (!Buffer.isBuffer(receiveBuffer)) throw new TypeError('receiveBuffer must be a Buffer');
       if (octets === 'view') throw new TypeError('Octet views cannot use receiveBuffer');

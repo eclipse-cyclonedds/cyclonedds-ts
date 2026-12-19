@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { DomainParticipant } from '../dist/index.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { createTypeSupport, DomainParticipant } from '../dist/index.js';
 import { HelloWorld_MsgType as type } from '../examples/helloworld/generated/HelloWorld.mjs';
 import { Devices_ReadingType } from '../build/xcdr-generated/Xcdr.mjs';
 
@@ -141,4 +142,39 @@ test('filtered takeOne decodes owned octets after selection', t => {
   const received = reader.takeOne(undefined, { octets: 'copy' });
   assert.deepEqual([...received.payload], value.payload);
   assert.ok(received.payload instanceof Uint8Array);
+});
+
+test('typed and object vector mappings interoperate and takeOne can reuse vector output', async t => {
+  const support = createTypeSupport('TypedVectorProbe', { kind: 'struct', fields: [
+    { name: 'id', type: { kind: 'uint32' } },
+    { name: 'axes', type: { kind: 'sequence', bound: 8, element: { kind: 'float64' } } }
+  ] });
+  const packed = support.withTypedVectors('axes');
+  const p = new DomainParticipant(), q = new DomainParticipant();
+  t.after(() => { p.close(); q.close(); });
+  const name = 'TypedVectors_' + process.pid;
+  const topic = p.createTopic(name, support);
+  const typed = q.createTopic(name, packed);
+  const writer = topic.createWriter({ dataRepresentation: 'xcdr2' });
+  const reader = typed.createReader();
+  const scratch = new Float64Array(4);
+  const receive = { vectorBuffers: { axes: scratch }, receiveBuffer: Buffer.alloc(512) };
+  async function waitForMatch(endpoint, count) {
+    const deadline = performance.now() + 3000;
+    while (endpoint.matchedCount < count && performance.now() < deadline) await sleep(10);
+    assert.ok(endpoint.matchedCount >= count);
+  }
+  await waitForMatch(writer, 1);
+  writer.write({ id: 1, axes: [1, 2, 3, 4] });
+  const result = reader.takeOne(undefined, receive);
+  assert.equal(result.axes, scratch);
+  assert.deepEqual([...scratch], [1, 2, 3, 4]);
+  const normalReader = topic.createReader();
+  const typedWriter = typed.createWriter();
+  await waitForMatch(typedWriter, 2);
+  typedWriter.write({ id: 2, axes: Float64Array.of(5, 6) });
+  assert.deepEqual(normalReader.takeOne(), { id: 2, axes: [5, 6] });
+  const second = reader.takeOne(undefined, receive);
+  assert.equal(second.axes.buffer, scratch.buffer);
+  assert.deepEqual([...second.axes], [5, 6]);
 });

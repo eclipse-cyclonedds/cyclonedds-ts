@@ -142,6 +142,55 @@ When type library support is enabled, generated mappings include XTypes
 TypeInformation and TypeMapping for discovery. The ``-t`` flag suppresses
 this metadata. See :doc:`howtos/matching` for strict validation.
 
+Typed vector buffers
+--------------------
+
+.. index:: vectors, typed numeric buffers
+
+Use ``withTypedVectors()`` on generated type support to select top-level
+numeric arrays or sequences of fixed-layout values. The new mapping uses
+``Float64Array`` for the selected fields and XCDR2 for serialization.
+The IDL type name, XTypes metadata and wire layout stay the same.
+A reader using the ordinary object mapping can receive samples from a
+typed-vector writer, and either writer can send to a typed-vector reader.
+Use XCDR2 on the ordinary writer. Cyclone requires consistent topic QoS
+inside a single participant, so use separate participants when the two
+mappings advertise different representation lists.
+
+.. code-block:: idl
+
+   @final struct Vector { double xyz[3]; float confidence; octet category; };
+   @final struct Frame { unsigned long frameId; sequence<Vector, 1024> vectors; };
+
+This sequence has five numbers per vector. Flatten each element in IDL field
+order. Fixed multidimensional arrays use row-major order.
+
+.. code-block:: typescript
+
+   const PackedFrameType = FrameType.withTypedVectors('vectors');
+   const topic = participant.createTopic('Frames', PackedFrameType);
+   const writer = topic.createWriter();
+   const reader = topic.createReader();
+   const vectors = new Float64Array(5 * 1024);
+   const receive = { vectorBuffers: { vectors } };
+
+   writer.write({ frameId: 7, vectors: Float64Array.of(1, 2, 3, 0.75, 4) });
+   const frame = reader.takeOne(undefined, receive);
+
+Each value is checked against its original IDL numeric type when writing,
+including integer range, float overflow and collection bounds. Eligible
+elements contain 8-, 16-, or 32-bit integers, ``float`` or
+``double``, fixed numeric arrays or final fixed-layout structs. Octet
+collections such as ``sequence<octet>`` keep their ordinary representation.
+
+Without ``vectorBuffers``, decoded vectors allocate their own storage.
+When a supplied buffer is large enough, the result covers just the
+decoded values and a subsequent take can overwrite them. Use a separate
+buffer for each selected field. If storage is too small or shares the
+serialized input's backing store, decoding allocates a new array instead.
+Keep input vectors and the CDR destination in separate backing stores
+when using ``serializeInto``.
+
 Recursive types and inheritance
 -------------------------------
 
