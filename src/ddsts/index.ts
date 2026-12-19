@@ -161,6 +161,7 @@ interface Native {
   release(buffer: ArrayBuffer): void;
   receive(reader: number, max: number, mask: number, take: boolean, info: true, loan: true): NativeLoan[];
   receive(reader: number, max: 1, mask: number, take: true, info: false, loan: false, single: true): Buffer | undefined;
+  receive(reader: number, max: 1, mask: number, take: true, info: false, loan: false, single: true, scratch: Buffer): Buffer | number | undefined;
   receive(reader: number, max: number, mask: number, take: boolean, info: true): Sample<Buffer>[];
   receive(reader: number, max: number, mask: number, take: boolean, info: false): Buffer[];
   condition(parent: number, kind: 'guard' | 'waitset' | 'read', mask?: number): number;
@@ -744,6 +745,10 @@ export class LoanedSamples {
     this.#returned = true;
   }
 }
+export interface TakeOneOptions extends DeserializationOptions {
+  /** Optional scratch space for serialized CDR. Larger samples use separate storage. */
+  receiveBuffer?: Buffer;
+}
 export interface SamplesOptions { signal?: AbortSignal; pollIntervalMs?: number; maxSamples?: number }
 export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T, K> {
   subscriptionMatchedStatus(): SubscriptionMatchedStatus { return this.detail('subscriptionMatched'); }
@@ -803,11 +808,32 @@ export class DataReader<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
     }));
   }
   /** Same selection as take(1), without allocating a JS batch. */
-  takeOne(filter?: StateFilter): T | undefined {
+  takeOne(filter?: StateFilter, options?: TakeOneOptions): T | undefined {
     this.ensureOpen();
-    if (this.history) return this.take(1, filter)[0];
-    const bytes = this.native.receive(this.handle, 1, filter ? stateMask(filter) : anyState, true, false, false, true);
-    return bytes && this.type.deserialize(bytes);
+    const mask = filter ? stateMask(filter) : anyState;
+    if (options === undefined) {
+      if (this.history) return this.take(1, filter)[0];
+      const bytes = this.native.receive(this.handle, 1, mask, true, false, false, true);
+      return bytes && this.type.deserialize(bytes);
+    }
+    const { octets, receiveBuffer } = options;
+    if (octets !== undefined && octets !== 'array' && octets !== 'copy' && octets !== 'view')
+      throw new TypeError('Invalid octet decoding mode');
+    const decode = octets === undefined ? undefined : { octets };
+    if (receiveBuffer !== undefined) {
+      if (!Buffer.isBuffer(receiveBuffer)) throw new TypeError('receiveBuffer must be a Buffer');
+      if (octets === 'view') throw new TypeError('Octet views cannot use receiveBuffer');
+    }
+    if (this.history) {
+      this.refresh();
+      return validValues(this.history.access(1, true, mask, undefined, decode))[0];
+    }
+    const received = receiveBuffer === undefined
+      ? this.native.receive(this.handle, 1, mask, true, false, false, true)
+      : this.native.receive(this.handle, 1, mask, true, false, false, true, receiveBuffer);
+    if (received === undefined) return undefined;
+    const bytes = typeof received === 'number' ? receiveBuffer!.subarray(0, received) : received;
+    return this.type.deserialize(bytes, decode);
   }
   /** Borrow serialized samples. Shared, retained and keyed samples use isolated copies. */
   takeLoaned(max = 32, filter: StateFilter = {}): LoanedSamples {

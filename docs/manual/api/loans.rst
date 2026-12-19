@@ -7,6 +7,29 @@ For one decoded value, use ``reader.takeOne(filter)``. It selects the
 same sample as ``reader.take(1, filter)[0]`` and returns ``undefined``
 if there is no value. Use ``takeWithInfo`` for instance state changes.
 
+Reuse receive storage
+---------------------
+
+For a decoded value with typed octets, pass ``{ octets: 'copy' }`` as the
+second argument to ``takeOne()``. An owned ``Uint8Array`` uses less storage
+than the default JavaScript number array and remains valid after subsequent
+takes.
+
+.. code-block:: typescript
+
+   const receiveBuffer = Buffer.alloc(4096);
+   const options = { receiveBuffer, octets: 'copy' } as const;
+   const sample = reader.takeOne(undefined, options);
+
+``receiveBuffer`` is optional scratch space for serialized CDR bytes. Reuse
+the buffer to avoid allocating a new receive buffer for each sample.
+Oversized frames use separate storage and are still decoded. JavaScript
+filtered readers already store the serialized frame in their local history
+and do not use this scratch space. With a custom type support, use scratch
+space only when its decoder returns values independent of the input.
+``octets: 'view'`` cannot be combined with ``receiveBuffer``. Use
+``takeLoaned()`` if you need to borrow the octets.
+
 Borrow serialized data
 ----------------------
 
@@ -52,8 +75,8 @@ This flag describes only the native-to-JavaScript boundary.
 
 Closing the reader leaves outstanding batches valid. Calling ``returnLoan()``
 detaches all batch buffers and any octet views derived from them. Repeated
-calls are safe. The default ``deserialize(data)`` copies octets so decoded
-values can outlive the batch.
+calls are safe. The default ``deserialize(data)`` and the ``octets: 'copy'`` mode
+copy octets so decoded values can outlive the batch.
 
 Select a shared memory transport
 --------------------------------

@@ -694,6 +694,12 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
       const bool withInfo = info[4].As<Napi::Boolean>().Value();
       const bool loan = info.Length() > 5 && info[5].As<Napi::Boolean>().Value();
       const bool single = info.Length() > 6 && info[6].As<Napi::Boolean>().Value() && max == 1;
+      Napi::Buffer<uint8_t> scratch;
+      if (info.Length() > 7 && !info[7].IsUndefined()) {
+        if (!single || !take || withInfo || loan || !info[7].IsBuffer())
+          throw std::invalid_argument("A scratch buffer requires a single serialized take");
+        scratch = info[7].As<Napi::Buffer<uint8_t>>();
+      }
       ddsi_serdata *one = nullptr;
       dds_sample_info_t details;
       std::vector<ddsi_serdata *> batch(max == 1 ? 0 : max);
@@ -742,6 +748,10 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
               value = bytes;
             }
           } else {
+            if (!scratch.IsEmpty() && size <= scratch.Length()) {
+              ddsi_serdata_to_ser(data[i], 0, size, scratch.Data());
+              return Napi::Number::New(info.Env(), size);
+            }
             auto bytes = Napi::Buffer<uint8_t>::New(info.Env(), size);
             ddsi_serdata_to_ser(data[i], 0, size, bytes.Data());
             value = bytes;

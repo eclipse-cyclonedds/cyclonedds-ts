@@ -341,6 +341,9 @@ export declare class LoanedSamples {
     get returned(): boolean;
     returnLoan(): void;
 }
+export interface TakeOneOptions extends DeserializationOptions {
+    receiveBuffer?: Buffer;
+}
 export interface SamplesOptions {
     signal?: AbortSignal;
     pollIntervalMs?: number;
@@ -357,7 +360,7 @@ export declare class DataReader<T, K extends Partial<T> = Partial<T>> extends En
     protected statusChanges(mask: number, take: boolean): number;
     createReadCondition(filter?: StateFilter): ReadCondition<T>;
     createQueryCondition(predicate: Predicate<T>, filter?: StateFilter): ReadCondition<T>;
-    takeOne(filter?: StateFilter): T | undefined;
+    takeOne(filter?: StateFilter, options?: TakeOneOptions): T | undefined;
     takeLoaned(max?: number, filter?: StateFilter): LoanedSamples;
     readWithInfo(maxSamples?: number, filter?: StateFilter): Sample<T>[];
     takeWithInfo(maxSamples?: number, filter?: StateFilter): Sample<T>[];
@@ -378,7 +381,7 @@ export interface XTypesMetadata {
     readonly typeMapping: string;
 }
 export interface DeserializationOptions {
-    octets?: 'array' | 'view';
+    octets?: 'array' | 'copy' | 'view';
 }
 export interface SerializationOptions {
     representation?: DataRepresentation;
@@ -482,6 +485,7 @@ export {};
 ## history
 
 ```ts
+import type { DeserializationOptions } from './serialization.js';
 import type { Predicate, Qos, Sample, SampleInfo, TypeSupport } from './index.js';
 export type StateFilter = Partial<Pick<SampleInfo, 'sampleState' | 'viewState' | 'instanceState'>>;
 ```

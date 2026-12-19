@@ -1,3 +1,4 @@
+import type { DeserializationOptions } from './serialization.js';
 import type { InstanceHandle, Predicate, Qos, Sample, SampleInfo, TypeSupport } from './index.js';
 
 /** State dimensions are intersected. Omitted dimensions match any state. */
@@ -96,7 +97,7 @@ export class LocalHistory<T> {
     for (const s of this.cache) if (this.selected(s, mask, predicate)) return true;
     return false;
   }
-  access(max: number, take: boolean, mask: number, predicate?: Predicate<T>): Sample<T>[] {
+  access(max: number, take: boolean, mask: number, predicate?: Predicate<T>, decode?: DeserializationOptions): Sample<T>[] {
     const selected = new Set<Sample<Buffer>>();
     const viewed = new Set<InstanceHandle>();
     const result: Sample<T>[] = [];
@@ -104,7 +105,7 @@ export class LocalHistory<T> {
       if (!this.selected(sample, mask, predicate)) continue;
       selected.add(sample);
       viewed.add(sample.info.instanceHandle);
-      result.push({ info: { ...sample.info }, data: sample.data && this.type.deserialize(sample.data) });
+      result.push({ info: { ...sample.info }, data: sample.data && this.type.deserialize(sample.data, decode) });
       if (result.length === max) break;
     }
     if (take) for (const s of selected) this.remove(s);
