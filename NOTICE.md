@@ -11,7 +11,7 @@ License 1.0, as set out in [LICENSE](LICENSE). The package metadata uses the
 SPDX expression `EPL-2.0 OR BSD-3-Clause`.
 
 Source and issue tracking are hosted in the
-[TypeScript binding repository](https://github.com/trittsv/cyclonedds-ts).
+[TypeScript binding repository](https://github.com/eclipse-cyclonedds/cyclonedds-ts).
 
 ## Third-party content
 
