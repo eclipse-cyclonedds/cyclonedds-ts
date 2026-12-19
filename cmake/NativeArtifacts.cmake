@@ -9,6 +9,7 @@ if(BUILD_DDSLIB AND BUILD_IDLLIB)
 "{
   \"version\": \"${PROJECT_VERSION}\",
   \"coreVersion\": \"${CycloneDDS_VERSION}\",
+  \"coreRef\": \"${DDSTS_CORE_REF}\",
   \"native\": \"$<TARGET_FILE:ddsts>\",
   \"idlc\": \"$<TARGET_FILE:CycloneDDS::idlc>\",
   \"backend\": \"$<TARGET_FILE:idlts>\",

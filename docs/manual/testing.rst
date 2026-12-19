@@ -36,8 +36,9 @@ The Windows CI build applies
 checkout before compiling. Apply the same patch when building against an
 affected core revision to get correct C decoding of bounded wide strings.
 
-Development follows the core master branch. A release tag selects the
-matching numeric core tag. CMake requires the exact package version.
+Development follows the core master branch, whatever version it reports.
+A release tag selects the matching numeric core tag, and CMake then
+requires that exact core version.
 The integration suite uses UDP discovery. The two environment variables
 enable independent C peers for cross-language tests. Check the skipped
 test count before accepting results.

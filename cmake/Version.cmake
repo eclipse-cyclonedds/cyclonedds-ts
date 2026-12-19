@@ -1,4 +1,4 @@
-# package.json is the single source of truth for the shared wrapper/core version.
+# package.json is the single source of truth for the wrapper version; release tags pin the same core version.
 get_filename_component(DDSTS_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${DDSTS_ROOT}/package.json" "${DDSTS_ROOT}/scripts/core-ref.mjs")

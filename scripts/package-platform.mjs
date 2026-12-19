@@ -21,10 +21,12 @@ const key = platformKey(), platform = platforms[key];
 if (!platform) throw new Error(`Platform packaging is not supported for ${key}`);
 if (pkg.optionalDependencies?.[platform.name] !== pkg.version) throw new Error('Main optional dependency must pin the shared platform version');
 const artifacts = JSON.parse(await readFile(options['--artifacts'], 'utf8'));
-if (artifacts.version !== pkg.version || artifacts.coreVersion !== pkg.version) throw new Error('Core, wrapper and platform package versions must match');
+if (artifacts.version !== pkg.version) throw new Error('Wrapper and platform package versions must match');
+// Development builds use core master at any version; release builds use the identical core tag.
+if (artifacts.coreRef !== 'master' && artifacts.coreVersion !== pkg.version) throw new Error('Release builds require the core version ' + pkg.version);
 const source = options['--core-source'];
 const coreCmake = await readFile(join(source, 'CMakeLists.txt'), 'utf8');
-if (!coreCmake.includes(`project(CycloneDDS VERSION ${pkg.version} `)) throw new Error('Core source notices must come from the matching core version');
+if (!coreCmake.includes(`project(CycloneDDS VERSION ${artifacts.coreVersion} `)) throw new Error('Core source notices must come from the core version that was built');
 const output = join(options['--out'] ?? join(root, 'build/npm'), key);
 try {
   const entries = await readdir(output);
@@ -116,7 +118,7 @@ const metadata = {
   engines: pkg.engines, exports: { './package.json': './package.json' },
   files: ['native', 'bin', 'lib', 'licenses', 'NOTICE.md'],
   cyclonedds: {
-    generatedBy: 'package-platform.mjs', coreVersion: pkg.version, platform: key,
+    generatedBy: 'package-platform.mjs', coreVersion: artifacts.coreVersion, platform: key,
     napi: 8, native, idlc, backend,
     ...(platform.libc === 'glibc' ? { glibcMinimum: process.report.getReport().header.glibcVersionRuntime } : {})
   }

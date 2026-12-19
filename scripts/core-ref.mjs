@@ -13,7 +13,11 @@ export function selectCoreRef(version, tag) {
   if (match[1] !== version) throw new Error(`Release tag ${tag} does not match wrapper version ${version}`);
   return version;
 }
-function localTag(root) {
+/** The release tag of this build: the pushed CI tag or a numeric tag at HEAD, if any. */
+export function currentTag(root = fileURLToPath(new URL('../', import.meta.url))) {
+  return process.env.GITHUB_REF_TYPE === 'tag' ? (process.env.GITHUB_REF_NAME ?? '') : localTag(root);
+}
+export function localTag(root) {
   try {
     const repository = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
     if (relative(realpathSync.native(repository), realpathSync.native(root))) return undefined;
@@ -33,7 +37,7 @@ if (process.argv[1] && !relative(realpathSync.native(process.argv[1]), realpathS
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const args = process.argv.slice(2);
     if (args.length && (args.length !== 2 || args[0] !== '--tag')) throw new Error('Usage: core-ref.mjs [--tag X.Y.Z]');
-    const tag = args.length ? args[1] : process.env.GITHUB_REF_TYPE === 'tag' ? (process.env.GITHUB_REF_NAME ?? '') : localTag(root);
+    const tag = args.length ? args[1] : currentTag(root);
     console.log(selectCoreRef(version, tag));
   } catch (error) { console.error(`core-ref: ${error.message}`); process.exitCode = 1; }
 }
