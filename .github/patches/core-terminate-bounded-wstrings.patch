@@ -1,0 +1,14 @@
+diff --git a/src/core/cdr/src/dds_cdrstream.c b/src/core/cdr/src/dds_cdrstream.c
+--- a/src/core/cdr/src/dds_cdrstream.c
++++ b/src/core/cdr/src/dds_cdrstream.c
+@@ -1593,7 +1593,8 @@ static void wstring_from_utf16 (wchar_t * restrict dst, size_t dstlen, const ui
+     // Oversize bounded string is possible if try-construct is TRIM / USE_DEFAULT
+     // string contents have already been patched to have terminating '\0' at the reduced length
+     // I don't mind copying the extra bytes
+-    memcpy (dst, src, 2 * (dstlen < srclen ? dstlen : srclen));
+-    dst[dstlen - 1] = L'\0';
++    const size_t count = srclen < dstlen - 1 ? srclen : dstlen - 1;
++    memcpy (dst, src, sizeof (*src) * count);
++    dst[count] = L'\0';
+   }
+   else

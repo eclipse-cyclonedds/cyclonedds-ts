@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           ref=$(node scripts/core-ref.mjs)
-          git clone --depth 1 --branch "$ref" https://github.com/eclipse-cyclonedds/cyclonedds.git build/source
+          git clone --config core.autocrlf=false --depth 1 --branch "$ref" https://github.com/eclipse-cyclonedds/cyclonedds.git build/source
       - name: Build and verify on Linux
         if: runner.os == 'Linux'
         env:
