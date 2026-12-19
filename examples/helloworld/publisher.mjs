@@ -1,4 +1,4 @@
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { HelloWorld_MsgType } from './generated/HelloWorld.mjs';
 const participant = new DomainParticipant();
 try {

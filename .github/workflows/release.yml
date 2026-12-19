@@ -64,7 +64,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: package-main
-          path: build/packages/cyclonedds-[0-9]*.tgz
+          path: build/packages/eclipse-cyclonedds-cyclonedds-[0-9]*.tgz
           if-no-files-found: error
 
   compatibility:

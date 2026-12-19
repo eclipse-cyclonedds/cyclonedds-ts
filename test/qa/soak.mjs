@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { setImmediate as tick } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
-import { createTypeSupport, DomainParticipant } from 'cyclonedds';
+import { createTypeSupport, DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 
 const { values } = parseArgs({ options: {
   seconds: { type: 'string', default: '3600' },

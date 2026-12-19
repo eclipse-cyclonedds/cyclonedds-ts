@@ -122,7 +122,7 @@ try {
   execFileSync(join(tools, installed.cyclonedds.idlc), ['-l', 'ts', '-o', 'direct', directInput], { cwd: temp, env: process.platform === 'win32' ? env : { ...env, [variable]: join(tools, 'lib') }, stdio: 'pipe' });
   await writeFile(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { MessageType, State } from './generated/Message.mjs';
 import { Controls, PacketType } from './generated/Packed.mjs';
 const control = { active: true, level: 11 };

@@ -13,7 +13,7 @@ and defaults to 5000.
 
 .. code-block:: typescript
 
-   import { DomainParticipant } from 'cyclonedds';
+   import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 
    const participant = new DomainParticipant();
    try {

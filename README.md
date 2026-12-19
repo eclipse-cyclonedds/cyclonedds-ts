@@ -11,7 +11,7 @@ The official TypeScript binding for [Eclipse Cyclone DDS](https://github.com/ecl
 Install the package from your project directory once it is published:
 
 ```sh
-npm install cyclonedds
+npm install @eclipse-cyclonedds/cyclonedds
 ```
 
 npm installs the matching native runtime and IDL compiler automatically. See the [TypeScript manual](docs/manual/index.rst) for more examples.
@@ -45,7 +45,7 @@ Add `/generated/` to your `.gitignore` and commit the IDL file and application c
 Save this as `hello.mjs` to send and receive a DDS sample in one process:
 
 ```js
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { Demo_MessageType } from './generated/Hello.mjs';
 
 const participant = new DomainParticipant(0);
@@ -73,7 +73,7 @@ You can also run `npx idlts Hello.idl -o generated` followed by `node hello.mjs`
 
 ## Platform packages
 
-`cyclonedds` contains the JavaScript API, TypeScript declarations, CDR codec, and compiler launcher. npm selects a companion package for the installation machine:
+`@eclipse-cyclonedds/cyclonedds` contains the JavaScript API, TypeScript declarations, CDR codec, and compiler launcher. npm selects a companion package for the installation machine:
 
 | Platform | Native package |
 |---|---|
@@ -98,7 +98,7 @@ The workflow assembles and tests archives by default. Registry publication requi
 
 ```sh
 # Example for macOS ARM64; substitute the companion for your machine.
-npm install /path/to/eclipse-cyclonedds-darwin-arm64-11.1.0.tgz /path/to/cyclonedds-11.1.0.tgz
+npm install /path/to/eclipse-cyclonedds-darwin-arm64-11.1.0.tgz /path/to/eclipse-cyclonedds-cyclonedds-11.1.0.tgz
 ```
 
 ## Build from source
@@ -154,7 +154,7 @@ The default addon location is `build/ddsts.node`. Set `CYCLONEDDS_TS_NATIVE` to 
 
 ## Diagnostics and examples
 
-In an application with `cyclonedds` installed, check the native addon
+In an application with `@eclipse-cyclonedds/cyclonedds` installed, check the native addon
 and compiler, validate an IDL file without keeping generated files, or
 list discovered endpoints while your application runs.
 
@@ -213,7 +213,7 @@ The npm executable `idlts` is a convenience launcher for this same native compil
 ```sh
 node src/idlts/cli.mjs examples/helloworld/HelloWorld.idl -o examples/helloworld/generated
 # Equivalent native import override:
-idlc -l ts -f ts-runtime=cyclonedds -o generated HelloWorld.idl
+idlc -l ts -f ts-runtime=@eclipse-cyclonedds/cyclonedds -o generated HelloWorld.idl
 ```
 
 Set `CYCLONEDDS_IDLC` and `CYCLONEDDS_IDLTS_BACKEND` to explicit executable/library paths when needed, or set `CYCLONEDDS_IDLTS_CONFIG` to the configuration JSON from a custom build directory. Multi-configuration generators place it at `build/<configuration>/idlts-config.json`. The launcher's `--runtime <module>` translates to `idlc -f ts-runtime=<module>`.
@@ -236,7 +236,7 @@ Supply the installation prefixes of both the core and this wrapper in `CMAKE_PRE
 Use the main npm package or the local package archives described above. A local source checkout can also be linked after building it, for example `npm install /absolute/path/to/cyc-ts`.
 
 ```ts
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { HelloWorld_MsgType } from './generated/HelloWorld.js';
 
 using participant = new DomainParticipant(0);
@@ -417,7 +417,7 @@ Mark one or more fields with `@key`. Each distinct combination of key values ide
 Generate the mapping with `npx idlts Reading.idl -o generated`. Keyed topics require a Cyclone DDS build with type library support. The addon builds a dynamic type from the generated schema so the DDS core can extract keys, calculate key hashes and send lifecycle messages.
 
 ```ts
-import { DomainParticipant } from 'cyclonedds';
+import { DomainParticipant } from '@eclipse-cyclonedds/cyclonedds';
 import { ReadingType } from './generated/Reading.js';
 
 const participant = new DomainParticipant();
