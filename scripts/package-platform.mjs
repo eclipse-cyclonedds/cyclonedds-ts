@@ -104,6 +104,8 @@ for (const file of files) {
   }
 }
 await copyFile(join(root, 'LICENSE'), join(output, 'LICENSE'));
+await copyFile(join(root, 'NOTICE.md'), join(output, 'NOTICE.md'));
+await copyFile(join(root, 'node_modules/node-addon-api/LICENSE.md'), join(output, 'licenses/node-addon-api-LICENSE.md'));
 await copyFile(join(source, 'LICENSE'), join(output, 'licenses/CycloneDDS-LICENSE'));
 await copyFile(join(source, 'NOTICE.md'), join(output, 'licenses/CycloneDDS-NOTICE.md'));
 const metadata = {
@@ -112,7 +114,7 @@ const metadata = {
   license: pkg.license, os: [platform.os], cpu: [platform.cpu],
   ...(platform.libc ? { libc: platform.libc } : {}),
   engines: pkg.engines, exports: { './package.json': './package.json' },
-  files: ['native', 'bin', 'lib', 'licenses'],
+  files: ['native', 'bin', 'lib', 'licenses', 'NOTICE.md'],
   cyclonedds: {
     generatedBy: 'package-platform.mjs', coreVersion: pkg.version, platform: key,
     napi: 8, native, idlc, backend,

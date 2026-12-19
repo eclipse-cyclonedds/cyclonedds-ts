@@ -22,6 +22,7 @@
     "idlts": "src/idlts/cli.mjs"
   },
   "files": [
+    "NOTICE.md",
     "dist",
     "npm/platforms.json",
     "src/cli/ddsts.mjs",
