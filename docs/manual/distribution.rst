@@ -162,8 +162,8 @@ Publish and recover
 Push a protected ``X.Y.Z`` or ``vX.Y.Z`` tag pointing to the reviewed
 version commit. The core tag must be ``X.Y.Z``. Branch builds, pull
 requests and manual runs only produce test artifacts. After the test
-matrix and manual succeed, review the artifact before approving the
-``npm`` deployment.
+matrix succeeds, review the artifact before approving the ``npm``
+deployment.
 
 The job checks the downloaded checksums and package contents, then
 publishes the eight public native companions before the main package.
