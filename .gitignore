@@ -7,3 +7,5 @@ examples/*/generated/
 test/.idlts-*/
 *.tgz
 examples/electron/out/
+coverage/
+coverage-*.info

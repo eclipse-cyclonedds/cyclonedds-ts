@@ -1,0 +1,10 @@
+{
+  "all": true,
+  "src": ["src"],
+  "include": ["src/**"],
+  "exclude": ["src/**/*.d.ts"],
+  "exclude-after-remap": true,
+  "extension": [".js", ".mjs", ".ts"],
+  "reporter": ["lcov", "text-summary"],
+  "report-dir": "coverage"
+}

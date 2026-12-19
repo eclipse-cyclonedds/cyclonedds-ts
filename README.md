@@ -2,6 +2,7 @@
 
 [![Website](https://img.shields.io/badge/web-cyclonedds.io-blue)](https://cyclonedds.io)
 [![Community](https://img.shields.io/badge/discord-join%20community-5865f2)](https://discord.gg/BkRYQPpZVV)
+[![Code Coverage](https://codecov.io/gh/eclipse-cyclonedds/cyclonedds-ts/graph/badge.svg)](https://codecov.io/github/eclipse-cyclonedds/cyclonedds-ts)
 
 The official TypeScript binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds), built for Node.js applications.
 

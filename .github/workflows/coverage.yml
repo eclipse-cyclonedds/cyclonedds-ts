@@ -1,0 +1,98 @@
+name: Code coverage
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DDSTS_C_PEER: ./build/interop/ddsts_c_peer
+  DDSTS_XCDR_PEER: ./build/interop/ddsts_xcdr_peer
+  # Cross-process DDS tests must not depend on the runner's multicast network.
+  CYCLONEDDS_URI: >-
+    <CycloneDDS><Domain><General><Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces>
+    <AllowMulticast>false</AllowMulticast></General><Discovery>
+    <ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>32</MaxAutoParticipantIndex>
+    <Peers><Peer Address="127.0.0.1"/></Peers></Discovery></Domain></CycloneDDS>
+
+jobs:
+  coverage:
+    name: Generate and upload coverage reports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake lcov
+
+      - name: Fetch matching core
+        run: |
+          ref=$(node scripts/core-ref.mjs)
+          git clone --config core.autocrlf=false --depth 1 --branch "$ref" https://github.com/eclipse-cyclonedds/cyclonedds.git build/source
+
+      - run: npm ci --include=dev --omit=optional
+
+      # Instruments the Node.js addon and the idlts generator backend with gcov.
+      - name: Build native code with coverage
+        env:
+          DDSTS_COVERAGE: '1'
+        run: npm run build:native -- build/source
+
+      - name: Collect TypeScript coverage
+        run: npm run coverage
+
+      - name: Collect native C/C++ coverage
+        run: |
+          lcov --capture \
+            --directory build/src \
+            --base-directory "$PWD" \
+            --no-external \
+            --branch-coverage \
+            --ignore-errors mismatch,inconsistent \
+            --output-file coverage-native-raw.info
+          lcov --extract coverage-native-raw.info \
+            "$PWD/src/ddsnode/*" \
+            "$PWD/src/idlts/*" \
+            --branch-coverage \
+            --output-file coverage-native.info
+          lcov --summary coverage-native.info --branch-coverage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage/lcov.info
+            coverage-native.info
+
+      # Codecov is set up for this repository only; forks and pull requests from
+      # forks still collect coverage but cannot obtain an OIDC token to upload.
+      - name: Upload coverage to Codecov
+        if: >-
+          github.repository == 'eclipse-cyclonedds/cyclonedds-ts' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          use_oidc: true
+          files: coverage/lcov.info,coverage-native.info
+          fail_ci_if_error: true
