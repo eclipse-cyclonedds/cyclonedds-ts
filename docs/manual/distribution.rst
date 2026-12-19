@@ -130,23 +130,31 @@ release includes the full non-merge history.
 Configure trusted publishing
 -----------------------------
 
-Pushing a release tag publishes the packages. Before the first release,
-confirm ownership of the npm scope and the nine package names listed
-above. Complete any initial package registration required by npm. Keep the
-GitHub repository public for provenance. If the project moves, update
+Pushing a release tag publishes the packages. The npm organization
+``eclipse-cyclonedds`` owns the eight native companions. Keep the GitHub
+repository public for provenance. If the project moves, update
 ``repository.url`` in ``package.json`` before building the archives.
 
-#. Protect release tags and create a GitHub deployment environment named
-   ``npm``. Restrict it to release tags and configure required reviewers.
+npm trusted publishers can only be configured for packages that already
+exist, so the first release authenticates with a token:
+
+#. Create a granular npm access token that can read and write packages
+   and bypasses two-factor authentication. Store it as the secret
+   ``NPM_TOKEN`` in a GitHub deployment environment named ``npm``.
+#. Push the first release tag. The job creates all nine packages.
 #. Configure an `npm trusted publisher <https://docs.npmjs.com/trusted-publishers/>`_
    for the main package and each native companion. Use the exact GitHub
    owner and repository from ``package.json``, workflow filename
-   ``release.yml`` and environment ``npm``. Allow publishing. Check npm's
-   validation window before scheduling the first release.
+   ``release.yml`` and environment ``npm``.
+#. Delete the ``NPM_TOKEN`` secret and revoke the token. Later releases
+   use only trusted publishing.
+
+Protect release tags and restrict the ``npm`` environment to them. Add
+required reviewers to approve each publication.
 
 The publishing job uses GitHub-hosted Linux, Node.js 24 and npm 11.5.1 or
 later. It requests a short-lived OIDC credential and explicitly enables
-provenance. No npm token is needed.
+provenance, with or without the token.
 
 Publish and recover
 -------------------

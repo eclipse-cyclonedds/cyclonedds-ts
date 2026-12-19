@@ -190,8 +190,15 @@ jobs:
           path: build/packages
       - name: Verify the tested archives before publishing
         run: npm run release:check -- build/packages --verify
-      - name: Publish companions then the main package using npm trusted publishing
-        run: node scripts/publish.mjs
+      # Trusted publishing needs packages that already exist on npm. For the first
+      # release, store a granular npm access token as NPM_TOKEN in the npm
+      # environment; delete it once the trusted publishers are configured.
+      - name: Publish companions then the main package
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"; fi
+          node scripts/publish.mjs
 
   github-release:
     needs: publish
