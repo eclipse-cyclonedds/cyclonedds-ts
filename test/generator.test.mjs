@@ -44,7 +44,7 @@ test('frontend and backend reject unsupported or invalid IDL with source diagnos
     'struct X { X recursive; };', 'struct X { long n; long n; };', 'struct X { sequence<long,0> x; };',
     'struct X { long a; }; struct XType { long b; };',
     'module A { struct B { long n; }; }; struct A_B { long n; };',
-    'struct X { long values[1001][1000]; };', 'enum E { A, A };'];
+    'struct X { long values[65536][65536]; };', 'enum E { A, A };'];
   for (let i = 0; i < cases.length; i++) {
     const out = join(dir, `bad-${i}`); await mkdir(out);
     await assert.rejects(generate(out, cases[i]), error => {
@@ -53,6 +53,16 @@ test('frontend and backend reject unsupported or invalid IDL with source diagnos
     });
     await assert.rejects(readFile(join(out, 'Demo.ts')), { code: 'ENOENT' });
   }
+}));
+test('bounds above one million elements are generated and enforced', async () => fixture(async dir => {
+  await generate(dir, '@final struct Msg { sequence<octet, 1500000> image; octet planes[2][750000]; string<1500000> text; };');
+  const { MsgType } = await import(pathToFileURL(join(dir, 'Demo.mjs')));
+  const value = { image: Buffer.alloc(1500000, 1), planes: [Buffer.alloc(750000, 2), Buffer.alloc(750000, 3)], text: 'x'.repeat(1500000) };
+  const decoded = MsgType.deserialize(MsgType.serialize(value), { octets: 'view' });
+  assert.equal(value.image.compare(decoded.image), 0);
+  value.planes.forEach((plane, i) => assert.equal(plane.compare(decoded.planes[i]), 0));
+  assert.ok(decoded.text === value.text);
+  assert.throws(() => MsgType.serialize({ ...value, image: Buffer.alloc(1500001) }), /length/);
 }));
 test('generated TypeScript compiles against runtime declarations', async () => fixture(async dir => {
   await generate(dir, 'module Demo { struct Msg { @key long n; string text; @key long long serial; sequence<octet> bytes; }; };', '../../dist/index.js');

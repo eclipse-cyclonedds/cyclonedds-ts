@@ -10,7 +10,7 @@
 #include <string.h>
 #include <assert.h>
 
-#define MAX_CDR (16u * 1024u * 1024u)
+#define MAX_METADATA (16u * 1024u * 1024u)
 struct ts_type { struct ddsi_sertype base; char fingerprint[65]; uint32_t extensibility;
   struct ddsts_metadata meta;
   unsigned char storage[];
@@ -20,7 +20,7 @@ struct ts_data { struct ddsi_serdata base; uint32_t size; uint32_t psmx; unsigne
 struct ts_sample { size_t size; unsigned char *bytes; };
 static const struct ddsi_serdata_ops data_ops;
 static struct ts_data *allocate(const struct ddsi_sertype *type, enum ddsi_serdata_kind kind, size_t size) {
-  if (size > MAX_CDR) return NULL;
+  if (size > DDSTS_MAX_CDR) return NULL;
   struct ts_data *d = calloc(1, sizeof(*d) + ((size + 3u) & ~(size_t)3u));
   if (!d) return NULL;
   ddsi_serdata_init(&d->base, type, kind);
@@ -138,7 +138,7 @@ static struct ddsi_serdata *from_sample(const struct ddsi_sertype *t, enum ddsi_
 // contains pointers, so only serialized payloads can cross process boundaries.
 static struct ddsi_serdata *from_psmx(const struct ddsi_sertype *t, dds_loaned_sample_t *loan) {
   const dds_psmx_metadata_t *md = loan->metadata;
-  if (md->sample_size > MAX_CDR - 4 || (md->sample_state != DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA &&
+  if (md->sample_size > DDSTS_MAX_CDR - 4 || (md->sample_state != DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA &&
       md->sample_state != DDS_LOANED_SAMPLE_STATE_SERIALIZED_KEY)) return NULL;
   const enum ddsi_serdata_kind kind = md->sample_state == DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA ? SDK_DATA : SDK_KEY;
   struct ts_data *d = allocate(t, kind, 4u + md->sample_size);
@@ -242,7 +242,7 @@ static const struct ddsi_sertype_ops type_ops = {
 };
 struct ddsi_sertype *ddsts_type_new(const char *name, const char *fingerprint, uint32_t representations, uint32_t extensibility, const struct ddsts_metadata *meta) {
   if (strlen(fingerprint) != 64 || representations == 0 || (representations & ~(DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) || extensibility > 2) return NULL;
-  if (meta->info.sz > MAX_CDR || meta->map.sz > MAX_CDR) return NULL;
+  if (meta->info.sz > MAX_METADATA || meta->map.sz > MAX_METADATA) return NULL;
   struct ts_type *t = calloc(1, sizeof(*t) + meta->info.sz + meta->map.sz);
   if (!t) return NULL;
   if (meta->info.sz) {

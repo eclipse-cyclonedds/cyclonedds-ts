@@ -1,5 +1,9 @@
 import type { Schema } from './serialization.js';
 
+// Not a policy limit: Cyclone DDS cannot carry samples of 2 GiB or more.
+// Rounded down so transport padding still fits.
+export const MAX_SIZE = 0x7ffffffc;
+
 export interface FixedLayout {
   alignment: number;
   size: number;
@@ -65,8 +69,13 @@ export function fixedSpan(layout: FixedLayout, count: number): number {
   return count ? aligned(layout.size, layout.alignment) * (count - 1) + layout.size : 0;
 }
 
+/** V8 falls back to slow dictionary storage when a huge length is preallocated. */
+export function emptyArray(length: number): unknown[] {
+  return length <= 0x1000000 ? new Array<unknown>(length) : [];
+}
+
 export function readFixed(layout: FixedLayout, count: number, view: DataView, offset: number, little: boolean): unknown[] {
-  const values = new Array<unknown>(count);
+  const values = emptyArray(count);
   const stride = aligned(layout.size, layout.alignment);
   for (let i = 0; i < count; i++, offset += stride) values[i] = layout.read(view, offset, little);
   return values;
@@ -179,7 +188,7 @@ export function fixedLayout(schema: Schema): FixedLayout | undefined {
     let element = scalars[schema.element.kind];
     // Preserve the codec's optional zero-copy octet views in every context.
     if (schema.element.kind === 'uint8' && schema.element.octet) element = undefined;
-    if (element && Number.isInteger(schema.length) && schema.length > 0 && schema.length <= 1_000_000) {
+    if (element && Number.isInteger(schema.length) && schema.length > 0) {
       result = element;
       const dimensions = schema.dimensions ?? [schema.length];
       for (let i = dimensions.length - 1; i >= 0; i--) result = array(result, dimensions[i]!, !!schema.dimensions);
@@ -213,10 +222,7 @@ export function packedLayout(schema: Schema): PackedLayout | undefined {
     } else if (node.kind === 'array') {
       const scalar = fixedLayout(node.element)!;
       for (let i = 0; i < node.length; i++) collect(node.element, start + i * scalar.size);
-    } else {
-      if (lanes.length === 1_000_000) throw new RangeError('Typed vector layout exceeds one million components');
-      lanes.push({ offset: start, scalar: fixedLayout(node)! });
-    }
+    } else lanes.push({ offset: start, scalar: fixedLayout(node)! });
   }
   collect(schema, 0);
   const columns = lanes.length;

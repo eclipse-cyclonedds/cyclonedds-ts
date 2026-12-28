@@ -72,7 +72,7 @@ test('multiple readers never share writable memory and takeOne drains one sample
   writer.write(value);
   assert.deepEqual(filtered.takeOne(), value);
   assert.throws(() => reader.takeLoaned(0), /maxSamples/);
-  assert.throws(() => writer.writeLoaned(value, 2 ** 25), /capacity/);
+  assert.throws(() => writer.writeLoaned(value, 2 ** 31), /capacity/);
 });
 
 test('keyed samples and invalid-data notifications retain identity with copy fallback', t => {
@@ -185,4 +185,20 @@ test('typed and object vector mappings interoperate and takeOne can reuse vector
   const second = reader.takeOne(undefined, receive);
   assert.equal(second.axes.buffer, scratch.buffer);
   assert.deepEqual([...second.axes], [5, 6]);
+});
+
+test('samples beyond 16 MiB cross the native layer intact', t => {
+  const support = createTypeSupport('LargeSample', { kind: 'struct', fields: [
+    { name: 'data', type: { kind: 'sequence', element: { kind: 'uint8', octet: true } } }] });
+  const { topic } = fixture(t, support);
+  const writer = topic.createWriter({ psmxInstances: [] }), reader = topic.createReader({ psmxInstances: [] });
+  const data = Buffer.alloc(40 * 1024 * 1024);
+  for (let i = 0; i < data.length; i += 4096) data.writeUInt32LE(i, i);
+  for (const send of [() => writer.write({ data }), () => writer.writeLoaned({ data }, data.length + 8)]) {
+    send();
+    const batch = reader.takeLoaned(1);
+    assert.equal(batch.samples.length, 1);
+    assert.equal(data.compare(support.deserialize(batch.samples[0].data, { octets: 'view' }).data), 0);
+    batch.returnLoan();
+  }
 });

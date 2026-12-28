@@ -341,7 +341,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
     return guard(info, [&]() -> Napi::Value {
       const auto &writer = get(info[0], Kind::Writer);
       if (writer.keyed) throw std::invalid_argument("Direct CDR writes require an unkeyed writer");
-      const auto capacity = integer(info[1], 4, 16u * 1024u * 1024u);
+      const auto capacity = integer(info[1], 4, DDSTS_MAX_CDR);
       auto owner = std::make_shared<SampleOwner>();
       owner->data = ddsts_reserve(writer.type, capacity);
       if (!owner->data) throw std::bad_alloc();
@@ -391,7 +391,7 @@ class Runtime : public Napi::ObjectWrap<Runtime> {
     });
   }
   static ddsi_serdata *serialized(const Entity &entity, Napi::Buffer<uint8_t> bytes) {
-    if (bytes.Length() < 4 || bytes.Length() > 16u * 1024u * 1024u) return nullptr;
+    if (bytes.Length() < 4 || bytes.Length() > DDSTS_MAX_CDR) return nullptr;
     return ddsts_data_new(entity.type, bytes.Data(), bytes.Length());
   }
   Napi::Value instance(const Napi::CallbackInfo &info) {

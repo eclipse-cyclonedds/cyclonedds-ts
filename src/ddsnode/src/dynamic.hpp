@@ -57,7 +57,6 @@ class SchemaBuilder {
     return schema;
   }
   Napi::Object sequence(const Id &element, uint32_t bound, unsigned depth) {
-    if (bound > 1000000) throw std::runtime_error("Dynamic sequence bound exceeds codec limit");
     auto schema = kind("sequence");
     if (bound) schema.Set("bound", bound);
     schema.Set("element", build(element, depth + 1));
@@ -70,7 +69,7 @@ class SchemaBuilder {
     auto dimensions = Napi::Array::New(env, bounds._length);
     for (uint32_t i = 0; i < bounds._length; ++i) {
       uint32_t bound = bounds._buffer[i];
-      if (!bound || bound > 1000000 / length) throw std::runtime_error("Invalid dynamic array size");
+      if (!bound || bound > UINT32_MAX / length) throw std::runtime_error("Invalid dynamic array size");
       length *= bound;
       dimensions.Set(i, bound);
     }

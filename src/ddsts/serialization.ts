@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { fixedLayout, fixedSpan, LayoutValueError, packedLayout, readFixed, writeFixed, type PackedLayout } from './fixed-layout.js';
+import { emptyArray, fixedLayout, fixedSpan, LayoutValueError, MAX_SIZE, packedLayout, readFixed, writeFixed, type PackedLayout } from './fixed-layout.js';
 import type { GeneratedTypeSupport as TypeSupport, TypedVectorSample } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
@@ -36,7 +36,6 @@ export type Schema =
 const utf16le = new TextDecoder('utf-16le', { fatal: true, ignoreBOM: true });
 const utf16be = new TextDecoder('utf-16be', { fatal: true, ignoreBOM: true });
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const MAX_SIZE = 16 * 1024 * 1024;
 const widths: Record<string, number> = { boolean: 1, wchar: 2, int8: 1, uint8: 1, int16: 2, uint16: 2,
   int32: 4, uint32: 4, int64: 8, uint64: 8, float32: 4, float64: 8 };
 type VectorCollection = Extract<Schema, { kind: 'sequence' | 'array' }>;
@@ -63,7 +62,7 @@ class Stream {
     const offset = this.offset + ((alignment - ((this.offset - this.origin) % alignment)) % alignment);
     const end = offset + size;
     if (!Number.isSafeInteger(size) || size < 0 || end > this.limit)
-      throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 16 MiB');
+      throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 2 GiB');
     if (this.fixed) {
       if (end > this.data.length) throw new RangeError('CDR destination too small');
       // Reused output may contain previous sample bytes in alignment gaps.
@@ -79,7 +78,7 @@ class Stream {
     const offset = this.reserve(count);
     if (this.octets === 'view') return this.data.subarray(offset, offset + count);
     if (this.octets === 'copy') return new Uint8Array(this.data.subarray(offset, offset + count));
-    const values = new Array<number>(count);
+    const values = emptyArray(count) as number[];
     const source = this.data;
     let i = 0;
     for (; count <= 4096 && i + 3 < count; i += 4) {
@@ -323,14 +322,19 @@ function structure(s: Extract<Schema, { kind: 'struct' }>, c: Stream, value: unk
 // schema remains finite and can be fingerprinted or cloned for native use.
 const references = new WeakMap<Schema, Schema>();
 const masks = new WeakMap<Schema, bigint>();
+// Received counts must be backed by received bytes. Small counts are left to
+// the element reads, which also covers elements without a wire representation.
+function unbacked(c: Stream, count: number): boolean {
+  return c.reading && count > 1_000_000 && count > c.limit - c.offset;
+}
 function visitPacked(field: VectorField, c: Stream, value: Float64Array | undefined, path: string) {
   const { name, schema, layout } = field;
   const collection = () => {
     const rows = c.reading
       ? (schema.kind === 'sequence' ? c.u32() : schema.length)
       : value!.length / layout.columns;
-    if (!Number.isInteger(rows) || rows > 1_000_000 ||
-        (schema.kind === 'sequence' && rows > (schema.bound ?? 1_000_000)) ||
+    if (!Number.isInteger(rows) || unbacked(c, rows) ||
+        (schema.kind === 'sequence' && schema.bound !== undefined && rows > schema.bound) ||
         (schema.kind === 'array' && rows !== schema.length)) fail(path, 'invalid typed vector length');
     if (!c.reading && schema.kind === 'sequence') c.u32(rows);
     const length = rows * layout.columns;
@@ -448,6 +452,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string, vector?: Vect
       // A multidimensional array has one wire header for the whole matrix.
       if (s.kind === 'array' && s.dimensions) {
         const dims = s.dimensions;
+        if (unbacked(c, s.length)) fail(path, 'invalid collection length');
         const row = (i: number, input: unknown, name: string): unknown => {
           if (i === dims.length) return visit(s.element, c, input, name);
           const n = dims[i]!;
@@ -455,7 +460,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string, vector?: Vect
           if (bytes && c.reading) return c.readOctets(n);
           if (!c.reading && ((!Array.isArray(input) && !(bytes && input instanceof Uint8Array)) || input.length !== n))
             fail(name, 'invalid array dimension');
-          const result = c.reading ? new Array<unknown>(n) : undefined;
+          const result = c.reading ? emptyArray(n) : undefined;
           for (let j = 0; j < n; ++j) {
             const item = row(i + 1, c.reading ? undefined : (input as unknown[])[j], name + '[' + j + ']');
             if (result) result[j] = item;
@@ -467,7 +472,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string, vector?: Vect
       const octets = s.element.kind === 'uint8' && s.element.octet;
       if (!c.reading && !Array.isArray(value) && !(octets && value instanceof Uint8Array)) fail(path, 'expected array');
       const n = c.reading ? (s.kind === 'sequence' ? c.u32() : s.length) : (value as unknown[]).length;
-      if (n > 1_000_000 || (s.kind === 'sequence' && s.bound !== undefined && n > s.bound) ||
+      if (unbacked(c, n) || (s.kind === 'sequence' && s.bound !== undefined && n > s.bound) ||
           (s.kind === 'array' && n !== s.length)) fail(path, 'invalid collection length');
       if (!c.reading && s.kind === 'sequence') c.u32(n);
       if (octets) {
@@ -495,7 +500,7 @@ function visit(s: Schema, c: Stream, value: unknown, path: string, vector?: Vect
         }
         return value;
       }
-      const out = c.reading ? new Array<unknown>(n) : undefined;
+      const out = c.reading ? emptyArray(n) : undefined;
       for (let i = 0; i < n; i++) {
         const item = visit(s.element, c, c.reading ? undefined : (value as unknown[])[i], `${path}[${i}]`);
         if (out) out[i] = item;
@@ -601,7 +606,7 @@ function representations(schema: Schema, parents: Schema[] = [], bounded = true)
     if (schema.kind === 'array' && schema.dimensions) {
       const dims = schema.dimensions;
       if (dims.length < 2 || dims.length + depth >= 128 || dims.some(n => !Number.isInteger(n) || n < 1) ||
-          dims.reduce((a, b) => a * b, 1) !== schema.length || schema.length > 1_000_000)
+          dims.reduce((a, b) => a * b, 1) !== schema.length || schema.length > 0xffffffff)
         throw new TypeError('Invalid array dimensions');
     }
     allowed = representations(schema.element, parents, false);
