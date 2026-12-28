@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { emptyArray, fixedLayout, fixedSpan, LayoutValueError, MAX_SIZE, packedLayout, readFixed, writeFixed, type PackedLayout } from './fixed-layout.js';
+import { emptyArray, fixedLayout, fixedSpan, LayoutValueError, packedLayout, readFixed, writeFixed, type PackedLayout } from './fixed-layout.js';
 import type { GeneratedTypeSupport as TypeSupport, TypedVectorSample } from './index.js';
 
 export type DataRepresentation = 'xcdr1' | 'xcdr2';
@@ -55,21 +55,21 @@ class Stream {
               readonly fixed = false, readonly octets: DeserializationOptions['octets'] = 'array',
               readonly vectorBuffers?: DeserializationOptions['vectorBuffers'],
               readonly vectorInputs?: ReadonlyMap<string, unknown>) {
-    this.limit = reading ? data.length : MAX_SIZE;
+    this.limit = reading ? data.length : Infinity;
   }
   reserve(size: number, alignment = 1): number {
     alignment = Math.min(alignment, this.version === 2 ? 4 : 8);
     const offset = this.offset + ((alignment - ((this.offset - this.origin) % alignment)) % alignment);
     const end = offset + size;
     if (!Number.isSafeInteger(size) || size < 0 || end > this.limit)
-      throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'CDR sample exceeds 2 GiB');
+      throw new RangeError(this.reading ? 'Truncated or out-of-bounds CDR sample' : 'Invalid CDR size');
     if (this.fixed) {
       if (end > this.data.length) throw new RangeError('CDR destination too small');
       // Reused output may contain previous sample bytes in alignment gaps.
       if (offset > this.offset) this.data.fill(0, this.offset, offset);
     }
     if (end > this.data.length) {
-      const grown = Buffer.alloc(Math.min(MAX_SIZE, Math.max(end, this.data.length * 2)));
+      const grown = Buffer.alloc(Math.max(end, this.data.length * 2));
       this.data.copy(grown, 0, 0, this.offset); this.data = grown; this.numeric = undefined;
     }
     this.offset = end; return offset;
@@ -140,7 +140,7 @@ function defaults(s: Schema): unknown {
 function delimited(c: Stream, fn: (end: number) => unknown, allowTrailing = false): unknown {
   if (!c.reading) {
     const header = c.reserve(4, 4); const start = c.offset;
-    const result = fn(MAX_SIZE); c.put32(header, c.offset - start); return result;
+    const result = fn(Infinity); c.put32(header, c.offset - start); return result;
   }
   const size = c.u32(), end = c.offset + size;
   return c.bounded(end, () => {
@@ -717,7 +717,7 @@ function makeSupport<T>(typeName: string, schema: Schema, metadata?: XTypesMetad
     deserialize(data: Uint8Array, options?: DeserializationOptions): T {
       if (options?.octets !== undefined && options.octets !== 'array' && options.octets !== 'copy' && options.octets !== 'view')
         throw new TypeError('Invalid octet decoding mode');
-      if (data.byteLength < 4 || data.byteLength > MAX_SIZE || data[0] !== 0)
+      if (data.byteLength < 4 || data[0] !== 0)
         throw new TypeError('Invalid CDR encapsulation');
       const identifier = data[1]!, format = identifier & ~1;
       const representation = format === 0 || format === 2 ? 'xcdr1' : 'xcdr2';

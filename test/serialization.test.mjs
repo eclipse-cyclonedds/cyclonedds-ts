@@ -224,7 +224,7 @@ test('typed fixed arrays work in mutable member headers and default missing fiel
   assert.deepEqual(packed.deserialize(old.serialize({ other: 2 })).axes, new Float64Array(4));
 });
 
-test('samples and collections are not capped below the transport maximum', () => {
+test('samples and collections are not capped by the codec', () => {
   const octets = type(struct({ data: { kind: 'sequence', element: { kind: 'uint8', octet: true } } }));
   const data = Buffer.alloc(40 * 1024 * 1024, 7);
   for (const representation of ['xcdr1', 'xcdr2']) {

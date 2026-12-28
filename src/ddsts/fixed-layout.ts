@@ -1,9 +1,5 @@
 import type { Schema } from './serialization.js';
 
-// Not a policy limit: Cyclone DDS cannot carry samples of 2 GiB or more.
-// Rounded down so transport padding still fits.
-export const MAX_SIZE = 0x7ffffffc;
-
 export interface FixedLayout {
   alignment: number;
   size: number;

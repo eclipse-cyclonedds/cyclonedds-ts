@@ -5,9 +5,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* Cyclone DDS cannot carry samples of 2 GiB or more. Rounded down so
-   transport padding still fits. Matches MAX_SIZE in fixed-layout.ts. */
-#define DDSTS_MAX_CDR 0x7ffffffcu
+/* Cyclone DDS stores sample sizes in 32 bits. This only prevents integer
+   overflow, including up to three bytes of transport padding. */
+#define DDSTS_MAX_CDR (UINT32_MAX - 3u)
 /* Custom serialization adapter for the matching Cyclone DDS core version. */
 struct ddsts_metadata {
   struct dds_type_meta_ser info, map;
