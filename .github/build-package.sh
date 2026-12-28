@@ -8,13 +8,6 @@ elif [ "$(uname -s)" = Linux ]; then
 fi
 npm ci --include=dev --omit=optional
 suffix=$(node -p 'process.platform === "win32" ? ".exe" : ""')
-if [ "$suffix" = .exe ]; then
-  # Windows uses 16-bit wchar_t. Terminate short bounded strings after the copied data.
-  patch="$PWD/.github/patches/core-terminate-bounded-wstrings.patch"
-  if ! git -C build/source apply --reverse --check "$patch" 2>/dev/null; then
-    git -C build/source apply "$patch"
-  fi
-fi
 npm run build:native -- build/source
 npm test
 export DDSTS_C_PEER="./build/interop/ddsts_c_peer$suffix"
