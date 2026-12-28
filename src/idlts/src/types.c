@@ -298,8 +298,8 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
     uint32_t length = 1;
     size_t rank = 0;
     for (const idl_literal_t *dim = decl->const_expr; dim; dim = idl_next(dim)) {
-      if (!dim->value.uint32 || dim->value.uint32 > 1000000u / length || ++rank + depth >= MAX_DEPTH) {
-        fail(ctx, decl, "array exceeds one million elements or maximum nesting depth"); return;
+      if (!dim->value.uint32 || dim->value.uint32 > UINT32_MAX / length || ++rank + depth >= MAX_DEPTH) {
+        fail(ctx, decl, "array exceeds 2^32-1 elements or maximum nesting depth"); return;
       }
       length *= dim->value.uint32;
       if (!schema) ts_append(out, "Array<");
@@ -374,7 +374,6 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
   }
   if (idl_is_xstring(node)) {
     uint32_t bound = idl_bound(node);
-    if (bound > 1000000u) { fail(ctx, node, "string bound exceeds one million units"); return; }
     if (schema) {
       ts_append(out, "{\"kind\":\"%s\"", idl_is_wstring(node) ? "wstring" : "string");
       if (bound) ts_append(out, ",\"bound\":%u", bound);
@@ -384,7 +383,7 @@ static void emit_type(struct context *ctx, ts_buffer_t *out, const void *node,
   }
   if (idl_is_sequence(node)) {
     const idl_sequence_t *seq = node;
-    if (seq->maximum > 1000000u || seq->elem_try_construct.annotation) { fail(ctx, node, "sequence bound or element policy is unsupported"); return; }
+    if (seq->elem_try_construct.annotation) { fail(ctx, node, "sequence element policy is unsupported"); return; }
     if (schema) {
       ts_append(out, "{\"kind\":\"sequence\"");
       if (seq->maximum) ts_append(out, ",\"bound\":%u", seq->maximum);

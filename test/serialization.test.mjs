@@ -223,3 +223,41 @@ test('typed fixed arrays work in mutable member headers and default missing fiel
   const old = type({ kind: 'struct', extensibility: 'mutable', fields: [{ name: 'other', id: 9, type: { kind: 'uint8' } }] });
   assert.deepEqual(packed.deserialize(old.serialize({ other: 2 })).axes, new Float64Array(4));
 });
+
+test('samples and collections are not capped below the transport maximum', () => {
+  const octets = type(struct({ data: { kind: 'sequence', element: { kind: 'uint8', octet: true } } }));
+  const data = Buffer.alloc(40 * 1024 * 1024, 7);
+  for (const representation of ['xcdr1', 'xcdr2']) {
+    const bytes = octets.serialize({ data }, { representation });
+    assert.equal(data.compare(octets.deserialize(bytes, { octets: 'view' }).data), 0);
+    // Exceeds the length up to which V8 preallocates fast array storage.
+    const list = octets.deserialize(bytes).data;
+    assert.equal(list.length, data.length);
+    assert.equal(list.at(-1), 7);
+  }
+  const count = 1_500_000;
+  for (const kind of ['sequence', 'array']) for (const representation of ['xcdr1', 'xcdr2']) {
+    const support = type(struct({ data: { kind, length: count, element: { kind: 'float64' } } }));
+    const value = { data: Array.from({ length: count }, (_, i) => i) };
+    const decoded = support.deserialize(support.serialize(value, { representation })).data;
+    assert.equal(decoded.length, count);
+    assert.ok(decoded.every((n, i) => n === i));
+  }
+  const vectors = type(struct({ data: { kind: 'sequence', element: { kind: 'float64' } } })).withTypedVectors('data');
+  const input = new Float64Array(count).fill(1.5);
+  assert.deepEqual(vectors.deserialize(vectors.serialize({ data: input })).data, input);
+  const text = type({ kind: 'string' });
+  const long = 'x'.repeat(20 * 1024 * 1024);
+  assert.ok(text.deserialize(text.serialize(long)) === long);
+});
+
+test('huge received counts without matching bytes fail before allocation or iteration', () => {
+  const empty = struct({}), hex = '00010000ffffffff';
+  for (const element of [{ kind: 'uint8' }, { kind: 'uint8', octet: true }, { kind: 'float64' }, empty])
+    assert.throws(() => type({ kind: 'sequence', element }).deserialize(Buffer.from(hex, 'hex')), /invalid collection length/);
+  for (const dimensions of [undefined, [65535, 65537]])
+    assert.throws(() => type({ kind: 'array', length: 0xffffffff, dimensions, element: empty })
+      .deserialize(Buffer.from(hex, 'hex')), /invalid collection length/);
+  const vectors = type(struct({ data: { kind: 'sequence', element: { kind: 'float64' } } })).withTypedVectors('data');
+  assert.throws(() => vectors.deserialize(Buffer.from('00070000ffffffff', 'hex')), /invalid typed vector length/);
+});

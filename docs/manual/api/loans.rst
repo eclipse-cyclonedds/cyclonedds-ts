@@ -53,7 +53,7 @@ Delivery can be asynchronous. Wait for data before taking from a remote writer.
 
 ``writeLoaned(value, capacity)`` requires unkeyed type support with
 ``serializeInto``. Capacity is in bytes, including the CDR header and
-padding, from 4 bytes through 16 MiB. An undersized buffer throws before
+padding, from 4 bytes to just under 2 GiB. An undersized buffer throws before
 publication. The encoder must finish synchronously. To reuse your own
 storage, call ``type.serializeInto(value, destination)`` and use the
 returned byte count to slice the destination.
