@@ -2,7 +2,6 @@ import { anyState, LocalHistory, stateMask, type StateFilter } from './history.j
 export type { StateFilter } from './history.js';
 import { createRequire } from 'node:module';
 import { resolveNative } from './platform.js';
-import { MAX_SIZE } from './fixed-layout.js';
 import { createTypeSupport } from './serialization.js';
 import type { DataRepresentation, DeserializationOptions, Extensibility, Schema, SerializationOptions, XTypesMetadata } from './serialization.js';
 export * from './serialization.js';
@@ -715,7 +714,7 @@ export class DataWriter<T, K extends Partial<T> = Partial<T>> extends Endpoint<T
   /** Serialize directly into a native CDR allocation. Capacity includes encapsulation. */
   writeLoaned(value: T, capacity: number): void {
     this.ensureOpen();
-    integer(capacity, 4, MAX_SIZE, 'capacity');
+    integer(capacity, 4, Number.MAX_SAFE_INTEGER, 'capacity');
     const encode = this.type.serializeInto;
     if (this.type.keyed || !encode) throw TypeError('Direct CDR writes require an unkeyed type with serializeInto');
     this.native.writeLoaned(this.handle, capacity, buffer => {

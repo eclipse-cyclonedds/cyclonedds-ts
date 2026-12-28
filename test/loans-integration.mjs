@@ -72,7 +72,8 @@ test('multiple readers never share writable memory and takeOne drains one sample
   writer.write(value);
   assert.deepEqual(filtered.takeOne(), value);
   assert.throws(() => reader.takeLoaned(0), /maxSamples/);
-  assert.throws(() => writer.writeLoaned(value, 2 ** 31), /capacity/);
+  assert.throws(() => writer.writeLoaned(value, 3), /capacity/);
+  assert.throws(() => writer.writeLoaned(value, 2 ** 32), /out of range/);
 });
 
 test('keyed samples and invalid-data notifications retain identity with copy fallback', t => {
